@@ -1,0 +1,12 @@
+.Rproj.user
+.Rhistory
+.RData
+inst/cuda/*.dll
+inst/cuda/*.so
+inst/cuda/*.o
+inst/cuda/*.exp
+inst/cuda/*.lib
+.lib
+tmp/
+tests/testthat/_problems/
+tests/testthat/testthat-problems.rds

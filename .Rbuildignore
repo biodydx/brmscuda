@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^README\.Rmd$
+^\.git$
+^\.gitignore$
+^\.lib$
+^tmp$
+^docker$
+^REFERENCES\.md$

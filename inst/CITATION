@@ -1,0 +1,8 @@
+bibentry(
+  bibtype = "Manual",
+  title   = "brmscuda: Batched Multi-GPU NUTS for brms-Style Models (experimental)",
+  author  = eval(parse(text = meta$`Authors@R`)),
+  year    = format(Sys.Date(), "%Y"),
+  note    = sprintf("R package version %s", meta$Version),
+  url     = "https://github.com/biodydx/brmscuda"
+)
