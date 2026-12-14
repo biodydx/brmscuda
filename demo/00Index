@@ -1,0 +1,2 @@
+oc_simulation   Operating characteristics of a two-arm trial from 1000 simulated trials per scenario
+validate_trial  Compare a GPU trial fit with quadrature and check its density against Stan

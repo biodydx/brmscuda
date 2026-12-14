@@ -1,0 +1,605 @@
+---
+title: "brmscuda manual"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{brmscuda manual}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", eval = FALSE)
+```
+
+The README has the short version. This is the detail: what's supported, setup,
+the batch rules, diagnostics, precision, how it compares to Stan and how it was
+validated.
+
+## What is supported
+
+Run `brmscuda_supported()` for this table in R, and
+`brmscuda_check_model(formula, data, family, prior)` to test a model before
+fitting. The checker and the fitting functions run the same checks, on brms's
+own resolved description of the model (family, link, group-level terms, GP
+settings, priors), and stop with an error that says why for anything outside
+this list. The checks are tested (`tests/testthat`) but are not a proof: if
+brmscuda accepts a model that is not listed here, treat that as a bug and
+please report it. The one deliberate change is documented below (no prior on
+`b` means `normal(0, 5)`); the GP is the HSGP approximation brms itself uses
+for `gp(..., k = )`.
+
+| Area | Supported | Notes |
+|---|---|---|
+| Family | `bernoulli()`, `binomial()` with `y \| trials(n)` (logit); `gaussian()` (identity); `poisson()` (log) | Other families and links are rejected |
+| Fixed effects | `y ~ 1 + x1 + x2 + I(x1^2) + x1:x2 + factor(...)` | Centred as in brms; `b_Intercept` recovered. An intercept is required |
+| Smooths | `s()`, `s(x1, x2)`, `t2()` | Exact brms/mgcv bases |
+| Group-level | `(1 \| g)`, `(1 + x \|\| g)` | Up to 6 SD parameters in total (smooths + groups) |
+| Gaussian process | one `gp(..., k = <int>, c = <num>)`; `cov` = exp_quad, matern32, matern52, exponential | Approximate (HSGP), isotropic only |
+| Prior on `b` | `normal(mu, sigma)`, `student_t(nu, mu, sigma)` (per coefficient or for the class) | No prior set: `normal(0, 5)` replaces brms's flat prior; the message names the coefficients. `options(brmscuda.flat_b = "error")` makes it an error |
+| Prior on `Intercept` | `normal()`, `student_t()` | Centred intercept, as in brms |
+| Priors on `sd`, `sds`, `sdgp`, `sigma`, `lscale` | half-`normal(0, s)`, half-`student_t(nu, 0, s)`, `exponential()`, `lognormal()`, `inv_gamma()` | One prior per class |
+| Size | N ≤ 1024 rows, M ≤ 700 coefficient columns per dataset | Shared-memory limits |
+| Data | Complete cases | `brm_cuda()` drops incomplete rows as brms does; `brm_cuda_batch()` stops |
+
+### Rejected (with an error)
+
+- Other families or links; distributional (`sigma ~ x`), non-linear and
+  multivariate formulas
+- Models without the intercept: `y ~ 0 + x`, `y ~ x - 1`, `0 + Intercept`
+- `me()`, `mo()`, `mi()`, `cs()`, autocorrelation terms, `offset()`,
+  `weights()`, `cens()`, `trunc()`, `se()`
+- Correlated group-level effects in any form: `(1 + x | g)`,
+  `(0 + factor(a) | g)`, `(1 | p | g) + (0 + x | p | g)`; `gr(..., cov = )`
+- Exact GPs (`gp()` without `k`), `gp(iso = FALSE)`, `gp(by = )`, more than
+  one `gp()`
+- Priors other than those above (e.g. `cauchy()`, `gamma()`, `horseshoe()`,
+  `R2D2()`), bounds (`lb`/`ub`) on `b`/`Intercept`,
+  different SD priors for different terms/groups
+- Datasets larger than the size limits
+- Prior parameters outside their domain (`normal(0, 0)`, `exponential(-1)`,
+  `student_t(0, ...)`, non-finite values, ...)
+- Data that give non-finite design values after transformation (e.g.
+  `log(0)`); the error names the dataset, row and column
+- A `family` argument that disagrees with the family inside `bf()`
+- In `brm_cuda_batch()`: missing values; datasets whose design differs from
+  the first (other factor levels, group sizes, factor contrasts or
+  ordered/unordered type); data-dependent brms default priors left unset (see
+  [Batches](#brm_cuda-and-brm_cuda_batch))
+
+Example:
+
+```r
+brmscuda_check_model(y ~ x + (1 + x | g), data = d, prior = prior(cauchy(0, 1), class = b))
+#> Error: This model is not supported by brmscuda:
+#>   - correlated group-level effects (1 + x | g) are not supported; use (1 + x || g)
+#>   - prior 'cauchy(0, 1)' (class = b) is not supported; use normal(), student_t() with numeric arguments
+#> See brmscuda_supported() for what is supported; fit it with brms::brm() instead.
+```
+
+## Installation in detail
+
+You need an NVIDIA GPU. brmscuda compiles its CUDA code on your machine the
+first time you use it, so it also needs the CUDA Toolkit (a supported host C++ compiler and R development tools). Five steps:
+
+**1. NVIDIA driver.** Check in a terminal:
+
+```sh
+nvidia-smi          # should list your GPU(s)
+```
+
+If it isn't found, install the driver from https://www.nvidia.com/drivers.
+
+**2. CUDA Toolkit** compatible with your GPU and driver (tested with 13.4) from
+https://developer.nvidia.com/cuda-downloads. Check:
+
+```sh
+nvcc --version
+```
+
+**3. Build tools.** The R bridge uses `R CMD SHLIB`. Install [Rtools](https://cran.r-project.org/bin/windows/Rtools/) matching your R version on Windows or R development headers, make and GCC on Linux. On Windows also install **Visual Studio Build Tools** from
+https://visualstudio.microsoft.com/visual-cpp-build-tools/, with the
+"Desktop development with C++" workload (`nvcc` needs Microsoft's `cl.exe`).
+
+**4. Install the package** in R. Use the R-universe source while platform binaries catch up.
+Install missing dependencies from CRAN first.
+
+```r
+deps <- c("brms", "digest", "rlang", "tibble", "posterior", "withr")
+missing_deps <- setdiff(deps, rownames(installed.packages()))
+if (length(missing_deps))
+  install.packages(missing_deps, repos = "https://cloud.r-project.org")
+```
+
+```r
+install.packages("brmscuda", type = "source",
+                 repos = c("https://biodydx.r-universe.dev", "https://cloud.r-project.org"))
+```
+
+**5. Check it works:**
+
+```r
+library(brmscuda)
+cuda_available()   # TRUE if a GPU and the toolchain are found
+cuda_devices()     # first call compiles the CUDA code for your GPUs (about 2 minutes, once)
+```
+
+After the first compile, every supported model
+runs on the same kernel, because the model is passed to it as data. (Stan, by
+contrast, compiles each model.) The compiled kernel is cached in
+`tools::R_user_dir("brmscuda", "cache")` (or `BRMSCUDA_CACHE_DIR`). In Docker
+keep that directory on a volume, or every new container spends about 2
+minutes recompiling; the image in `docker/` does this
+(`-v brmscuda-cache:/cache`).
+
+If `nvcc` or the Visual Studio tools are installed somewhere unusual, point to
+them with `options(brmscuda.nvcc = "path/to/nvcc")` or
+`options(brmscuda.vcvars64 = "path/to/vcvars64.bat")`.
+
+**Or use Docker** (Linux, or Windows with Docker Desktop; needs only the NVIDIA
+driver and the NVIDIA Container Toolkit on the host): `docker/README.md`
+builds an image with CUDA, R, brms and brmscuda and runs a smoke test.
+
+## Usage
+
+### 1. One model: swap `brm()` for `brm_cuda()`
+
+Use the supported arguments below to get a `brmsfit` for post-processing.
+Specify the family explicitly. Single fits default to Gaussian and batches to Bernoulli.
+
+```r
+library(brms); library(brmscuda)
+
+set.seed(1)
+# BLRM for an enrichment design: treatment effect by biomarker subgroup
+arm <- rep(0:1, 100); bmpos <- rbinom(200, 1, 0.5)
+df <- data.frame(arm, bmpos, y = rbinom(200, 1, ifelse(arm == 0, 0.25, ifelse(bmpos == 1, 0.45, 0.28))))
+
+# was: fit <- brm(y ~ arm * bmpos, data = df, family = bernoulli(), ...)
+fit <- brm_cuda(y ~ arm * bmpos, data = df, family = bernoulli(),
+                prior = c(prior(normal(-1, 1.5), class = Intercept), prior(normal(0, 1.5), class = b)),
+                chains = 4, iter = 2000, seed = 101)
+summary(fit); conditional_effects(fit); loo(fit); pp_check(fit)
+```
+
+### 2. Thousands of simulated trials: operating characteristics
+
+Simulate the trials, fit all of them in one `brm_cuda_batch()` call, apply your
+decision rule, and summarise. The batch returns
+predictions as `[trial x newdata row]` matrices and posterior draws as a
+`[draw x coefficient x trial]` array. A complete, runnable version is
+`demo("oc_simulation", package = "brmscuda")`.
+
+**Simulate.** A two-arm trial, 100 patients per arm, 1000 trials under no
+effect (25% vs 25%) and 1000 under an effect (25% vs 45%):
+
+```r
+library(brms); library(brmscuda)
+set.seed(1)
+n_trials <- 1000
+design <- data.frame(scenario  = rep(c("null", "effect"), each = n_trials),
+                     treatment = rep(c(0.25, 0.45), each = n_trials))
+sims <- data.frame(trial = rep(seq_len(nrow(design)), each = 200),
+                   arm   = rep(rep(0:1, each = 100), nrow(design)))
+sims$y <- rbinom(nrow(sims), 1, ifelse(sims$arm == 1, design$treatment[sims$trial], 0.25))
+trials <- split(sims[c("arm", "y")], sims$trial)   # 2000 data.frames
+```
+
+**Fit all 2000 trials in one call** (a full NUTS fit each, see [Benchmark details](#benchmark-details)):
+
+```r
+fit <- brm_cuda_batch(
+  y ~ arm, data_list = trials, family = bernoulli(),
+  prior = c(prior(normal(0, 2.5), class = Intercept), prior(normal(0, 2.5), class = b)),
+  newdata_list = data.frame(arm = 0:1),   # posterior response rate per arm
+  chains = 4, warmup = 500, iter = 1500,
+  return_weights = TRUE                   # posterior draws [draw x coefficient x trial]
+)
+```
+
+**Results per trial.** Decision rule: Go if Pr(treatment better | data) > 0.975.
+
+```r
+res <- data.frame(
+  design,
+  pr_benefit = colMeans(fit$weights[, "b_arm", ] > 0),   # Pr(log odds ratio > 0 | data)
+  rate_treat = fit$predictions$epred_mean[, 2],
+  max_rhat   = fit$diagnostics$max_rhat,
+  divergent  = fit$diagnostics$n_divergent
+)
+res$go <- res$pr_benefit > 0.975
+head(res, 3)
+#>   scenario treatment pr_benefit rate_treat max_rhat divergent    go
+#> 1     null      0.25    0.19400  0.2216168 1.002638         0 FALSE
+#> 2     null      0.25    0.91550  0.2700040 1.001707         0 FALSE
+#> 3     null      0.25    0.43275  0.2509107 1.001800         0 FALSE
+```
+
+**Summary (operating characteristics).**
+
+```r
+# A fit fails the checks if R-hat is NA (constant or non-finite draws) or > 1.01, or
+# it has divergences. Failed fits stay in the denominators.
+res$failed_fit <- is.na(res$max_rhat) | res$max_rhat > 1.01 | res$divergent > 0
+res$go_ok      <- res$go %in% TRUE & !res$failed_fit      # Go only from a fit that passed
+oc <- aggregate(cbind(n = 1, n_go = go_ok, n_failed = failed_fit, n_go_or_failed = go_ok | failed_fit)
+                ~ scenario, data = res, FUN = sum, na.action = na.pass)
+oc$pr_go       <- oc$n_go / oc$n              # failed fits counted as No Go
+oc$pr_go_upper <- oc$n_go_or_failed / oc$n    # ... and as Go: the range failed fits allow
+oc$mc_se       <- sqrt(oc$pr_go * (1 - oc$pr_go) / oc$n)
+oc
+```
+
+| scenario | true rates | Pr(Go), 1000 simulated trials | MC s.e. | exact Pr(Go) | mean est. treatment rate | fits with R-hat > 1.01 | fits with divergences |
+|---|---|---|---|---|---|---|---|
+| null | 25% vs 25% | 0.030 (type I error) | 0.005 | 0.0259 | 0.251 | 0 | 0 |
+| effect | 25% vs 45% | 0.859 (power) | 0.011 | 0.8491 | 0.450 | 0 | 0 |
+
+The "exact" column is the operating characteristic computed without
+simulation (every possible trial outcome, with the posterior by numerical
+quadrature; `inst/validation/two_arm_quadrature.R`). The simulated values are
+within 1 MC standard error of it, and on outcomes near the decision
+boundary brmscuda's Pr(benefit) matches the exact posterior probability to
+within Monte Carlo error.
+
+Results for a given dataset and seed are the same whichever batch position or
+GPU it runs on, for the same brmscuda version, precision mode and CUDA build
+(checked on an RTX 5060 Ti and an RTX 3060, `check_rng_invariance.R`). Other
+GPU architectures, CUDA versions or brms versions can change the last digits,
+and so the draws.
+
+### Validate the observed trial
+
+Use the same data frame and priors for the GPU fit and the density check.
+The latter requires cmdstanr and CmdStan and compares log densities up to
+a constant and gradients at shared unconstrained parameter points.
+Supply a matrix in `brmscuda_param_names()` order via `q` to choose the points.
+
+```r
+d <- trials[[1]]
+pri <- c(prior(normal(0, 2.5), class = Intercept), prior(normal(0, 2.5), class = b))
+brmscuda_check_density(y ~ arm, d, prior = pri)
+```
+
+For this balanced two-arm Bernoulli model with the priors above, the two
+response counts and common arm size determine the posterior. Compare
+numerical integration with the original draws for trial 1. Expect sampling
+variation. Check grid stability and sampler diagnostics before interpreting differences.
+
+```r
+stopifnot(all(table(d$arm) == 100))
+ref <- brmscuda_quadrature(sum(d$y[d$arm == 0]), sum(d$y[d$arm == 1]))
+ref
+mean(fit$weights[, "b_arm", 1] > 0)
+fit$diagnostics[1, ]
+```
+
+## `brm_cuda()` and `brm_cuda_batch()`
+
+| | `brm_cuda()` | `brm_cuda_batch()` |
+|---|---|---|
+| Fits | one dataset | B datasets with the same model, in one call |
+| Returns | a `brmsfit` for post-processing | a `brmscuda_batch`, results across datasets: a diagnostics table (one row per dataset), optional `predictions` matrices for `newdata_list`, optional draws array (`return_weights = TRUE`) |
+| Defaults | brms's (`chains = 4`, `iter = 2000`, `adapt_delta = 0.8`, `max_treedepth = 10`) | `chains = 3`, `warmup = 600`, `iter = 1200`, `adapt_delta = 0.95`, `max_treedepth = 12` |
+| Missing values | rows dropped, as brms | error |
+| Priors | as brms except for flat slopes | configured once from dataset 1; see below |
+
+Fit datasets together to make use of GPU parallelism. Each dataset gets
+its own chains. For example, the operating characteristics demo uses one
+call for both simulation scenarios.
+
+By default a batch runs on one GPU, the fastest one found. Tuning and using
+several GPUs are optional; see [Tuning and several GPUs](#tuning-and-several-gpus-optional).
+
+Rules for a batch:
+
+- **Same structure.** Every dataset must give the same design as the first:
+  the same columns in the same order (so the same factor levels), the same
+  number of levels per grouping factor. Datasets may differ in size.
+- **Data-dependent default priors.** brms derives some default priors from
+  the data: for gaussian models the `Intercept`, `sigma`, `sd`, `sds` and
+  `sdgp` priors, for poisson the `Intercept`, `sd`, `sds` and `sdgp` priors
+  and, in every family, the GP `lscale` prior (set it for the specific term, e.g. `prior(lognormal(-1, 0.4), class = lscale, coef = gpx)` for `gp(x, ...)`). The batch configures priors
+  once, so it stops if such a prior is left at its default, and shows
+  dataset 1's values to copy. Set those priors explicitly (or pass
+  `check_default_priors = FALSE` to use dataset 1's for all, with a warning).
+- **Draws** (`return_weights = TRUE`): an array `[draws x (M + 1) x datasets]`.
+  Column `"Intercept"` is brms's centred `Intercept` (the intercept at the
+  dataset's covariate means), not `b_Intercept`; for fixed effects,
+  `b_Intercept = Intercept - sum(b * colMeans(x))` per dataset. The other
+  columns are the coefficients in design order, named as in the design
+  (`"b_x1"`, ...; fixed effects on their own scale, smooth, group-level and GP
+  columns scaled by their SDs).
+- **Predictions** (`newdata_list`): two `[datasets x newdata rows]`
+  matrices, the posterior mean of the expected value (`epred_mean`) and
+  `pr_exceed = Pr(mu >= theta | y)`. For binomial models these, and
+  `theta`, are on the probability scale, not counts.
+- Each dataset's draws depend only on its own data and seed, not on its
+  position in the batch, the other datasets, the multi-GPU split or the
+  kernel variant chosen by tuning (`inst/validation/check_rng_invariance.R`;
+  same version, precision mode and CUDA build).
+- Also returned: `diagnostics` (one row per dataset, see
+  [Diagnostics](#diagnostics)), `diagnostics_scope`, the `seeds` used,
+  `gpu_ms` (GPU time per device) and `prep_route`, how the designs were
+  built (`"stacked"`, `"fast"` or `"brms"`; all give the same designs, and
+  `options(brmscuda.verify_stacked = TRUE)` checks the stacked route against
+  every dataset instead of datasets 1, 2 and B).
+
+## Diagnostics
+
+`brm_cuda()` returns Stan's sampler diagnostics inside the `brmsfit`
+(`rhat()`, `neff_ratio()`, `nuts_params()`, divergences), so use them as for
+any brms fit.
+
+`brm_cuda_batch()` reports, per dataset (`$diagnostics`):
+
+- `max_rhat`: the largest rank-normalised split-R-hat (bulk and tail;
+  Vehtari et al. 2021, as `posterior::rhat()`), and `worst_param`, the
+  parameter it belongs to. Scales (SDs, `sdgp`, `lscale`, `sigma`) are
+  checked as positive values, coefficients as sampled (smooth, group-level
+  and GP coefficients as standardised z). By default (`diagnostics = "auto"`)
+  it covers every sampled parameter unless the draws would need more than
+  about 400 MB of memory; then it checks only the intercept, scales and first
+  coefficients (11 values) and says so in a message. `"full"` and
+  `"summary"` force either. `$diagnostics_scope` lists the monitored and
+  excluded parameters. `NA` means constant or non-finite draws; `Inf`,
+  chains stuck at different values. Treat both as failed fits. R-hat is
+  computed in compiled code on all CPU threads (same values as
+  `posterior::rhat()`), so `"full"` is cheap in time; the 400 MB limit is
+  about memory. `"full"` keeps every draw of every parameter on the GPU and in
+  RAM (datasets x draws x parameters x 8 bytes), so for big models in big
+  batches it can run out of GPU memory: 1,024 fits of a 20x20 GP basis need
+  about 13 GB. Use `"auto"`, or split the batch.
+- `n_divergent`: divergent transitions after warmup, over all chains.
+- `mean_leapfrogs`: average leapfrog steps per iteration.
+
+A common rule is to flag fits with `max_rhat > 1.01` or any divergence and
+report how many there were, as in the example above. ESS is not computed
+for batches; use `return_weights = TRUE` and `posterior::ess_bulk()` if you
+need it.
+
+## Precision (`fp32_gemv`)
+
+| Mode | Forward product, log density | Gradient back-projection X'r | Draws (`weights`) and predictions | Log density vs Stan | Use |
+|---|---|---|---|---|---|
+| `"mixed"` (default) | fp64 | fp32 | fp32 (returned as R doubles) | fp64 target with matching priors | default; the sampler stays exact because only the direction of motion is approximate |
+| `"fp64"` / `FALSE` | fp64 | fp64 | fp64 | fp64 target with matching priors | reference runs |
+| `"fp32"` / `TRUE` | fp32 | fp32 | fp32 | ~1e-6 relative | fastest; the accept/reject step then uses an approximate density |
+
+HMC state, priors and energy accounting are fp64 in every mode. In
+`"mixed"` and `"fp32"`, the draws a batch returns (`return_weights = TRUE`)
+and the `newdata_list` predictions are stored and computed in fp32 (about 7
+significant digits, well inside Monte Carlo error); `"fp64"` keeps them in
+fp64. `brm_cuda()` always returns fp64 draws.
+
+## Tuning and several GPUs (optional)
+
+Nothing here is needed: a batch runs well on one GPU with the defaults. Neither
+option changes the draws (same dataset and seed, same draws), only the time.
+
+**Tuning.** `brmscuda_tune()` runs a few short batches of a representative
+model and stores, per GPU and model size, the fastest kernel variant (in
+`brmscuda_cache_dir()`); later batches of a similar model use it.
+
+```r
+brmscuda_tune(y ~ arm, data = trials[[1]], family = bernoulli(),
+              prior = c(prior(normal(0, 2.5), class = Intercept), prior(normal(0, 2.5), class = b)))
+```
+
+**Several GPUs.** `devices = "all"` (or a vector of device ids, see
+`cuda_devices()`) splits the datasets of one call between the GPUs. Every
+multi-GPU batch big enough to fill every GPU (two full waves of chains each)
+measures each GPU's throughput and stores it, so the next batch of a similar
+model is split to finish on all GPUs at about the same time. Smaller batches
+don't update it, because a half-empty GPU says little about its real speed. So
+run one big batch first if you're timing things. `options(brmscuda.tune = FALSE)`
+ignores the stored tuning and split.
+
+**CPU threads.** The CPU side of a batch (see [What runs where](#what-runs-where))
+uses several cores by default. `options(brmscuda.prep_workers = n)` sets the
+number of R workers that build designs (1 = none, all in the main R session),
+and `options(brmscuda.rhat_threads = n)` the threads for R-hat (default: all).
+Neither changes the results.
+
+## How it works
+
+### Front end: brms
+
+ `brm(empty = TRUE)`, `standata()` and `prior_summary()`
+give the design matrices, smooth bases, group-level indicators, HSGP
+eigenfunctions and priors that Stan would see. brmscuda turns them into
+arrays and passes them to one precompiled kernel, so a new model never needs
+compiling.
+
+### One thread block per chain
+
+ Each Markov chain runs in its own CUDA
+block of 128 threads; a batch of B datasets with C chains launches B x C
+blocks, which the GPU schedules across its multiprocessors. Because chains do
+not share a block, a chain whose NUTS trajectory is long never holds up one
+whose trajectory is short. (In a one-thread-per-chain design, all 32 chains
+in a warp would wait for the longest trajectory.) Inside a block, the 128
+threads share the chain's work: the N x M matrix-vector products for the
+linear predictor and the gradient, the likelihood terms, and reductions.
+Tree building, adaptation and random numbers run on one thread while the
+others wait, so threads within a block *do* diverge; that serial part is
+small for these model sizes. Data, design matrix and the chain's working
+vectors live in GPU memory (shared memory where they fit).
+
+### What runs where
+
+It isn't a hybrid sampler: every NUTS iteration runs on the GPU. The CPU does
+the work around it, before and after:
+
+| Step | Where | Notes |
+|---|---|---|
+| Parse the formula and priors | CPU, R (brms) | once per batch |
+| Build each dataset's design matrix | CPU, R (brms or brmscuda's fast route) | fixed-effect models: one stacked call. Smooths, GPs and group-level terms with `newdata_list`: brms per dataset (~0.3 s each), spread over CPU workers from 64 datasets (one worker per 16 datasets, up to 16) |
+| Warmup, sampling, predictions | GPU | one CUDA block per chain, all datasets at once |
+| R-hat, divergences, summaries | CPU, compiled code | multithreaded over all cores |
+
+So for big batches of spline or GP models a multi-core CPU matters too: with a
+single core the design step can take longer than the sampling.
+
+### Sampler
+
+NUTS as in Stan: multinomial sampling along the trajectory,
+the generalised U-turn criterion, a divergence when the energy error
+exceeds 1000, dual-averaging step-size adaptation and windowed diagonal
+metric adaptation (75 / 25, 50, 100, ... / 50 iterations).
+
+## Relation to Stan
+
+brmscuda is not Stan and does not run Stan code. What is the same:
+
+- **The target density.** For the models tested with matching priors, the log density and
+  gradient equal those of the Stan program brms generates, at the same
+  parameter values, within the validation tolerances (in fp64; up to an additive constant,
+  because brmscuda drops parameter-free constants). `brm_cuda()` puts the
+  exact Stan `lp__` back into the returned `brmsfit`.
+- **The algorithm family.** The NUTS variant and adaptation scheme above.
+- **The results, in distribution.** Simulation-based calibration and
+  comparisons with `brms::brm()` (see [Validation](#validation)).
+
+What differs, so draws are **not** bit-identical to Stan's for the same seed:
+
+- Random numbers (xoshiro256** and SplitMix64, not Stan's boost generator).
+- Initial values: the intercept starts near its data-based value, other
+  parameters near 0 with small jitter (Stan: uniform(-2, 2) on the
+  unconstrained scale).
+- Two details of NUTS differ by default from current Stan (>= 2.26): the
+  extra U-turn checks across subtree junctions are off, and the step size
+  is re-initialised after each metric window from the dual-averaging value
+  with a 0.5 acceptance threshold (Stan: from the current step size with
+  0.8). `options(brmscuda.nuts_flags = 3)` switches both to Stan's
+  behaviour. Both are valid samplers; they differ in efficiency, not in the
+  target.
+- The step size is kept within [1e-5, 5].
+- The `energy__` sampler diagnostic is the Hamiltonian at the start of each
+  transition (Stan reports it at the selected point).
+
+## Validation
+
+Windows, R 4.5.2, brms 2.23.0, CmdStan 2.38.0 and CUDA 13.4.
+Run the scripts in `inst/validation` with Rscript. The Stan comparisons
+require cmdstanr and CmdStan. Set `VAL_OUT` and `DENS_OUT` to existing
+output directories for CSV and JSON results.
+
+| Check | Result |
+|---|---|
+| `validate_vs_brms.R` | 14/14 fits, 171 comparisons of coefficients, scales and expected responses. Largest mean difference 3.36 combined MCSE or less. SD ratios 0.961 to 1.034. Zero divergences in both samplers. |
+| `density_vs_stan.R` | 13/13 at 25 points each in fp64. SD of log-density differences below 1.1e-10 after allowing a constant offset. Maximum gradient error scaled by max(1, absolute Stan gradient) below 7.8e-10. |
+| `brmsfit_vs_stan.R` | 16/16 model specifications. At the same draws, compares names, transformed parameters, generated quantities and log posterior with Stan. Tolerances 1e-8 for values and 1e-6 for lp__. |
+| `device_smoke.R` and `check_rng_invariance.R` | Seven batch examples on one and two GPUs, identical weights and predictions on the test machine. Draws also matched after reordering. |
+| `two_arm_quadrature.R` | Passed posterior probability and decision checks against numerical quadrature. |
+| `sbc_families.R` | Passed rank and coverage checks on 300 simulations each for six models in mixed precision. |
+
+The posterior comparison includes logistic regression with one through five
+coefficients including the intercept, a quadratic response surface, binomial,
+Poisson and Gaussian regressions, three spline models and approximate Matérn
+3/2 and 5/2 GPs. It checks independent four-chain fits with 1,000 warmup and
+3,000 retained iterations per chain, `adapt_delta = 0.98` and maximum tree
+depth 12. The script fails if a mean differs by at least 4.5 combined MCSE,
+an SD ratio falls outside (0.85, 1.18), R-hat reaches 1.01, bulk ESS drops
+below 400, or either fit has divergences.
+
+Agreement at the same parameters does not establish sampler convergence.
+A short Matérn 3/2 test at `adapt_delta = 0.8` had 90 divergent transitions
+in 600 post-warmup draws. Check diagnostics on your own data, especially for
+GPs. For example, try `control = list(adapt_delta = 0.99)` for a single fit
+or `adapt_delta = 0.99` for a batch.
+
+## Benchmark details
+
+The benchmark uses the effect scenario of the two-arm example above.
+Each fit uses 200 observations (25% vs 45%), four chains, 500 warmup and
+1,000 retained draws per chain, `adapt_delta = 0.95` and
+`max_treedepth = 12`. GPU precision is `"mixed"`.
+
+| Implementation | Hardware | Trials | Wall time | Seconds per trial | Throughput vs CPU |
+|---|---|---:|---:|---:|---:|
+| brms 2.23 + CmdStan 2.38 | Ryzen 9 5950X, 16 workers | 96 | 25.53 s | 0.26589 | 1x |
+| brmscuda | RTX 5060 Ti 16 GB | 1,000 | 13.79 s | 0.01379 | 19.3x |
+| brmscuda | RTX 5060 Ti + RTX 3060 | 1,000 | 9.54 s | 0.00954 | 27.9x |
+
+These are **throughput ratios** from one run. Each GPU timing covers a
+single batch including preparation, predictions, draw transfer and diagnostics.
+The two-GPU timing follows an untimed batch to learn the work split. The CPU
+uses a precompiled brms model, one trial per worker at a time, with chains run
+sequentially. Both timings exclude compilation and the CPU timing excludes
+worker startup. Across the same first 96 trials, mean Pr(benefit) was 0.9794
+on GPU and 0.9790 on CPU. The two GPU configurations returned identical draws.
+This measures the full R fitting workflows. It does not predict single-fit
+latency, GP performance, or the speed of an entire adaptive trial simulation.
+
+To reproduce with both GPU configurations, run from the repository root
+with cmdstanr, CmdStan and at least two GPUs installed.
+
+```r
+Sys.setenv(BENCH_DEVICES = "both", BENCH_WORKERS = 16, BENCH_CPU_TRIALS = 96)
+source("inst/benchmarks/two_arm_benchmark.R")
+```
+
+For one GPU, leave `BENCH_DEVICES` unset. Adjust the worker count to your CPU.
+
+### BLRM, splines and GPs
+
+`inst/benchmarks/gp_spline_benchmark.R`. BLRM: enrichment design, 200 patients,
+1:1 arms, about half biomarker-positive, priors `normal(-1, 1.5)` on the
+intercept and `normal(0, 1.5)` on the coefficients.
+Splines and GPs: 150 rows per dataset, two covariates,
+binary outcome, four chains, 500 warmup and 1,000 retained draws per chain,
+`adapt_delta = 0.98`, `max_treedepth = 12`, predictions on a 3 x 3 grid,
+`diagnostics = "full"`. The same explicit priors on both sides. CPU: 128
+datasets, brms 2.23 + CmdStan 2.38 on a 16-worker cluster. GPU: 1,024 datasets
+(512 for the 20 x 20 GP, which otherwise runs out of GPU memory with full
+diagnostics), the first 128 being the CPU's. The two-GPU run follows an untimed
+batch of the same size, which learns the split.
+
+| Model | CPU, 128 fits | 5060 Ti | Both GPUs | Per-fit speedup (1 / 2 GPUs) | Prediction RMSE vs CPU | Trials with divergences, CPU / GPU (of 128) |
+|---|---:|---:|---:|---|---:|---|
+| `arm * bmpos` (BLRM, enrichment, 200 patients) | 36.6 s | 27.7 s | 17.9 s | 10.5x / 16.3x | 0.0016 | 0 / 0 |
+| `t2(x1, x2, bs = "ps", k = c(8, 8))` | 85.4 s | 179.2 s | 81.8 s | 3.8x / 8.4x | 0.0011 | 0 / 0 |
+| `t2(x1, x2, bs = "ps", k = c(16, 16))` | 161.1 s | 245.5 s | 185.1 s | 5.3x / 7.0x | 0.0018 | 0 / 0 |
+| `s(x1, x2, k = 25)` | 70.7 s | 87.3 s | 67.0 s | 6.5x / 8.4x | 0.0014 | 0 / 0 |
+| `gp(x1, x2, k = 12, c = 1.5, cov = "matern32")` | 215.3 s | 357.4 s | 245.4 s | 4.8x / 7.0x | 0.0018 | 22 / 17 |
+| `gp(x1, x2, k = 12, c = 1.5)` | 177.5 s | 334.4 s | 238.3 s | 4.2x / 6.0x | 0.0017 | 49 / 53 |
+| `gp(x1, x2, k = 20, c = 5)` | 409.1 s | 389.0 s | 290.5 s | 4.2x / 5.6x | 0.0015 | 58 / 56 |
+
+GPU times are for 1,024 fits (512 for the last row). The GPU time includes data
+preparation, which for these models uses CPU workers (see
+[What runs where](#what-runs-where)), and full R-hat on every parameter.
+
+## Other software
+
+- **brms + Stan (cmdstanr/rstan)**: the reference implementation; use it for
+  anything not listed above, and to check brmscuda on your model. For many
+  fits, run them in parallel across CPU cores (as in the benchmark).
+- **brms with Stan's OpenCL support**: speeds up one fit with large N; it does
+  not batch many small fits.
+- **NumPyro, BlackJAX** (JAX, `vmap`): batched NUTS on GPUs for any model,
+  in Python; you write the model or log density yourself.
+- **Stan's `reduce_sum` / within-chain threading**: speeds up one fit on many
+  CPU cores.
+
+## Limitations
+
+- Only the families, terms and priors listed above; everything else is
+  rejected.
+- At most 1024 rows and 700 coefficient columns per dataset; at most 6 SD
+  parameters; one `gp()` term.
+- A flat prior on `b` is replaced by `normal(0, 5)` (with a message).
+- Batches need complete data, identical designs and explicit data-dependent
+  priors (see above).
+- Draws differ from Stan's for the same seed (see above).
+- Needs an NVIDIA GPU and the CUDA Toolkit; the kernel is compiled on first
+  use.
+- GP models can produce divergent transitions; raise `adapt_delta` and
+  check `n_divergent`.
+- This build was tested on Windows with CUDA 13.4 and RTX 30- and 50-series GPUs.
+  The Docker recipe has not been retested for this revision.
+
+## References and license
+
+Algorithms and their sources: [REFERENCES.md](https://github.com/biodydx/brmscuda/blob/main/REFERENCES.md). brmscuda is
+MIT-licensed; it uses brms and mgcv (GPL) at run time.
+

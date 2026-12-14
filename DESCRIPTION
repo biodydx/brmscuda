@@ -1,0 +1,46 @@
+Package: brmscuda
+Title: Batched No-U-Turn Sampling for 'brms' Models on NVIDIA GPUs
+Version: 0.1.0
+Authors@R:
+    person("Paul", "Steven", email = "236044905+biodydx@users.noreply.github.com", role = c("aut", "cre"))
+Description: Compiles and executes Bayesian generalized linear, additive
+    smooth ('mgcv' thin-plate and tensor-product splines), random-effects, and
+    Hilbert-space Gaussian process ('gp') models specified with 'brms' formulas
+    and priors on consumer and datacenter NVIDIA GPUs using native CUDA C++.
+    Each Markov chain runs in its own CUDA thread-block, so chains whose
+    No-U-Turn Sampling (NUTS) trajectories differ in length do not wait for
+    one another, while the block's threads share each chain's
+    likelihood and gradient work. This lets hundreds or thousands of
+    independent datasets (such as clinical trial simulations, bootstrap
+    replicates or Simulation-Based Calibration) be fitted in one batch on
+    one or more GPUs. Results can be returned as 'brmsfit' objects.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Depends:
+    R (>= 4.1.0)
+Imports:
+    brms (>= 2.21.0),
+    digest,
+    mgcv,
+    posterior,
+    rlang,
+    methods,
+    parallel,
+    stats,
+    tibble,
+    tools,
+    utils,
+    withr
+Additional_repositories: https://stan-dev.r-universe.dev
+Suggests:
+    cmdstanr,
+    knitr,
+    rstan,
+    rmarkdown,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+VignetteBuilder: knitr
+URL: https://github.com/biodydx/brmscuda
+BugReports: https://github.com/biodydx/brmscuda/issues
+Config/roxygen2/version: 8.1.1
