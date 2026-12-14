@@ -100,13 +100,11 @@ nvcc --version
 https://visualstudio.microsoft.com/visual-cpp-build-tools/, with the
 "Desktop development with C++" workload (`nvcc` needs Microsoft's `cl.exe`).
 
-**4. Install the package** in R. If you already installed 0.0.1, restart R
-and reinstall explicitly. This release replaces an earlier build with the
-same version. Use the R-universe source while platform binaries catch up.
+**4. Install the package** in R. Use the R-universe source while platform binaries catch up.
 Install missing dependencies from CRAN first.
 
 ```r
-deps <- c("brms", "digest", "rlang", "tibble", "posterior")
+deps <- c("brms", "digest", "rlang", "tibble", "posterior", "withr")
 missing_deps <- setdiff(deps, rownames(installed.packages()))
 if (length(missing_deps))
   install.packages(missing_deps, repos = "https://cloud.r-project.org")

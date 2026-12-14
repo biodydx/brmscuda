@@ -1,6 +1,6 @@
 # brmscuda image: CUDA toolkit + R + brms + brmscuda (from R-universe).
 # Build straight from GitHub (the build context is this docker/ folder):
-#   docker build -t brmscuda https://github.com/biodydx/brmscuda.git#v0.0.1:docker
+#   docker build -t brmscuda https://github.com/biodydx/brmscuda.git#v0.1.0:docker
 # Run (host needs the NVIDIA driver + NVIDIA Container Toolkit):
 #   docker run --rm --gpus all -v brmscuda-cache:/cache brmscuda          # smoke test
 #   docker run --rm -it --gpus all -v brmscuda-cache:/cache brmscuda R    # use it

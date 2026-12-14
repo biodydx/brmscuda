@@ -5,7 +5,7 @@ the NVIDIA Container Toolkit (on Windows, Docker Desktop with the WSL2 backend
 provides GPU access). Nothing else: CUDA, R, brms and brmscuda are in the image.
 
 ```sh
-docker build -t brmscuda https://github.com/biodydx/brmscuda.git#v0.0.1:docker
+docker build -t brmscuda https://github.com/biodydx/brmscuda.git#v0.1.0:docker
 docker volume create brmscuda-cache
 docker run --rm --gpus all -v brmscuda-cache:/cache brmscuda            # smoke test
 docker run --rm -it --gpus all -v brmscuda-cache:/cache brmscuda R      # use it

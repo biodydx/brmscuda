@@ -35,7 +35,15 @@ install.packages("brmscuda", type = "source",
                  repos = c("https://biodydx.r-universe.dev", "https://cloud.r-project.org"))
 
 library(brmscuda)
+packageVersion("brmscuda")   # 0.1.0
 cuda_devices()   # first call compiles the kernel for your GPU (about 2 minutes, once)
+```
+
+To install 0.1.0 directly from GitHub, run this in a fresh R session.
+
+```r
+install.packages("remotes", repos = "https://cloud.r-project.org")
+remotes::install_github("biodydx/brmscuda@v0.1.0", upgrade = "never")
 ```
 
 ## Quick start

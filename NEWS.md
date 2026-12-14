@@ -1,10 +1,15 @@
-# brmscuda 0.0.1
+# brmscuda 0.1.0
 
 Experimental release for batched NUTS on one or more NVIDIA GPUs.
 
-* Removed optional subset refits from batch sampling. Use
+* Removed `check_n` and the other optional subset refit arguments from
+  `brm_cuda_batch()`. Use
   `brmscuda_check_density()` to compare against Stan at shared points
   and `brmscuda_quadrature()` for balanced two-arm trial references.
+* Run `demo("validate_trial", package = "brmscuda")` to try both checks
+  on one trial. The density check requires cmdstanr and CmdStan.
+
+# brmscuda 0.0.1
 
 * Fit Bernoulli, binomial, Gaussian and Poisson models with fixed effects,
   penalised smooths, independent group effects and approximate Gaussian processes.
@@ -14,8 +19,6 @@ Experimental release for batched NUTS on one or more NVIDIA GPUs.
   finite designs, scale priors and device allocation.
 * Compare posterior summaries and predictions against brms with the scripts
   in inst/validation. The manual describes the validation and benchmarks.
-* This replacement of 0.0.1 omits the experimental BART interface. Reinstall
-  explicitly if you have the earlier build with the same version number.
 
 * Batches of smooth, GP or group-level models with `newdata_list` now prepare
   their datasets on several CPU workers (from 64 datasets). This step was

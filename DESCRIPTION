@@ -1,6 +1,6 @@
 Package: brmscuda
 Title: Batched No-U-Turn Sampling for 'brms' Models on NVIDIA GPUs
-Version: 0.0.1
+Version: 0.1.0
 Authors@R:
     person("Paul", "Steven", email = "236044905+biodydx@users.noreply.github.com", role = c("aut", "cre"))
 Description: Compiles and executes Bayesian generalized linear, additive
