@@ -57,6 +57,27 @@ typedef int (*fn_rhat_t)(const double* src, int P, int n_iter, int C, int B, int
                          const double* qtab, int nthreads, double* out);
 typedef int (*fn_occupancy_t)(int dev, int M, int N_max, int prec, int minb, int* blocks_per_sm, int* sm_count);
 
+typedef int (*fn_bart_batch_t)(
+    int B, const int* N_vec, int N_max, int P,
+    const double* X_row_host, const int* Y_host,
+    int n_trees, double k_bart, double power_bart, double base_bart,
+    int n_chains, int n_burn, int n_post, int thin,
+    const uint64_t* seeds_host,
+    int G, const double* X_grid_row_host, double theta,
+    int cache_trees,
+    const int* device_ids, const double* device_weights, int n_devices,
+    double* grid_mean_out, double* grid_exc_out,
+    double* dev_ms_out, char* err_out
+);
+
+typedef int (*fn_bart_score_t)(
+    int dev_id, int B, int N_max, int P_max, int P, int S_used,
+    const int* N_vec, const int* in_R_host, const double* X_pat_row_host,
+    const int* N_pop_vec, const double* X_pop_row_host,
+    double* p_ALL_out, double* p_R_out, double* p_NR_out,
+    double* p_pop_mean_out, char* err_out
+);
+
 #ifdef _WIN32
 static HMODULE g_lib = NULL;
 #else
@@ -73,6 +94,8 @@ static fn_set_capture_t g_set_capture = NULL;
 static fn_get_state_t  g_get_state  = NULL;
 static fn_rhat_t       g_rhat       = NULL;
 static fn_state_rows_t g_state_rows = NULL;
+static fn_bart_batch_t g_bart_batch = NULL;
+static fn_bart_score_t g_bart_score = NULL;
 
 SEXP C_brmscuda_load(SEXP s_path) {
     const char* path = CHAR(STRING_ELT(s_path, 0));
@@ -90,6 +113,8 @@ SEXP C_brmscuda_load(SEXP s_path) {
     g_get_state  = (fn_get_state_t)GetProcAddress(g_lib, "brmscuda_get_state");
     g_rhat       = (fn_rhat_t)GetProcAddress(g_lib, "brmscuda_rhat");
     g_state_rows = (fn_state_rows_t)GetProcAddress(g_lib, "brmscuda_get_state_rows");
+    g_bart_batch = (fn_bart_batch_t)GetProcAddress(g_lib, "bartcuda_run_batch");
+    g_bart_score = (fn_bart_score_t)GetProcAddress(g_lib, "bartcuda_score_subgroups");
 #else
     if (g_lib) { dlclose(g_lib); g_lib = NULL; }
     g_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -104,14 +129,40 @@ SEXP C_brmscuda_load(SEXP s_path) {
     g_get_state  = (fn_get_state_t)dlsym(g_lib, "brmscuda_get_state");
     g_rhat       = (fn_rhat_t)dlsym(g_lib, "brmscuda_rhat");
     g_state_rows = (fn_state_rows_t)dlsym(g_lib, "brmscuda_get_state_rows");
+    g_bart_batch = (fn_bart_batch_t)dlsym(g_lib, "bartcuda_run_batch");
+    g_bart_score = (fn_bart_score_t)dlsym(g_lib, "bartcuda_score_subgroups");
 #endif
-    if (!g_run_batch || !g_group_epred || !g_query_dev || !g_log_prob || !g_set_variant || !g_occupancy || !g_set_capture || !g_get_state || !g_rhat || !g_state_rows) {
+    if (!g_run_batch || !g_group_epred || !g_query_dev || !g_log_prob || !g_set_variant || !g_occupancy || !g_set_capture || !g_get_state || !g_rhat || !g_state_rows || !g_bart_batch || !g_bart_score) {
         Rf_error("Missing exported symbols in brmscuda shared library.");
     }
     int nd = 0;
     char buf[2048]; buf[0] = '\0';
     g_query_dev(&nd, buf, sizeof(buf));
     return Rf_mkString(buf);
+}
+
+SEXP C_brmscuda_unload(void) {
+    if (g_lib) {
+#ifdef _WIN32
+        FreeLibrary(g_lib);
+#else
+        dlclose(g_lib);
+#endif
+        g_lib = NULL;
+    }
+    g_run_batch = NULL;
+    g_group_epred = NULL;
+    g_query_dev = NULL;
+    g_log_prob = NULL;
+    g_set_variant = NULL;
+    g_occupancy = NULL;
+    g_set_capture = NULL;
+    g_get_state = NULL;
+    g_rhat = NULL;
+    g_state_rows = NULL;
+    g_bart_batch = NULL;
+    g_bart_score = NULL;
+    return R_NilValue;
 }
 
 SEXP C_brmscuda_run_batch(
@@ -355,9 +406,21 @@ SEXP C_brmscuda_log_prob(SEXP s_spec_ints, SEXP s_dims, SEXP s_X_row, SEXP s_Y, 
                          SEXP s_col_group, SEXP s_col_aux, SEXP s_fixed_priors, SEXP s_hyper_priors,
                          SEXP s_q, SEXP s_opts) {
     if (!g_log_prob) Rf_error("brmscuda library is not loaded.");
+    if (TYPEOF(s_spec_ints) != INTSXP || Rf_length(s_spec_ints) != 8) Rf_error("spec_ints must be an integer vector of length 8.");
+    if (TYPEOF(s_dims) != INTSXP || Rf_length(s_dims) < 4) Rf_error("dims must be an integer vector of length 4.");
+    if (TYPEOF(s_opts) != INTSXP || Rf_length(s_opts) < 2) Rf_error("opts must be an integer vector of length 2.");
     const int* dm = INTEGER(s_dims);       /* N, M, D, n_pts */
     const int* op = INTEGER(s_opts);       /* use_fp32, dev_id */
     int N = dm[0], M = dm[1], D = dm[2], n_pts = dm[3];
+    if (N < 1 || N > 1024 || M < 0 || M > 700 || D < 1 || n_pts < 1) Rf_error("invalid dimensions for log_prob.");
+    if (TYPEOF(s_X_row) != REALSXP || XLENGTH(s_X_row) != (R_xlen_t)N * M) Rf_error("X_row must have length N * M.");
+    if (TYPEOF(s_Y) != REALSXP || XLENGTH(s_Y) != N) Rf_error("Y must have length N.");
+    if (!Rf_isNull(s_trials) && (TYPEOF(s_trials) != INTSXP || XLENGTH(s_trials) != N)) Rf_error("trials must have length N.");
+    if (TYPEOF(s_col_group) != INTSXP || Rf_length(s_col_group) != M) Rf_error("col_group must have length M.");
+    if (!Rf_isNull(s_col_aux) && (TYPEOF(s_col_aux) != REALSXP || XLENGTH(s_col_aux) != M)) Rf_error("col_aux must have length M.");
+    if (TYPEOF(s_fixed_priors) != REALSXP || Rf_length(s_fixed_priors) != 3 * M) Rf_error("fixed_priors must have length 3 * M.");
+    if (TYPEOF(s_hyper_priors) != REALSXP || Rf_length(s_hyper_priors) != 32) Rf_error("hyper_priors must have length 32.");
+    if (TYPEOF(s_q) != REALSXP || XLENGTH(s_q) != (R_xlen_t)n_pts * D) Rf_error("q must have length n_pts * D.");
     SEXP out_lp = PROTECT(Rf_allocVector(REALSXP, n_pts));
     SEXP out_g  = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_pts * D));
     char err[256]; err[0] = '\0';
@@ -421,11 +484,15 @@ SEXP C_brmscuda_get_state(void) {
 // first and last rows to exp() first. s_qtab: normal scores (see brmscuda_rhat).
 SEXP C_brmscuda_rhat(SEXP s_src, SEXP s_dims, SEXP s_exp, SEXP s_qtab) {
     if (!g_rhat) Rf_error("brmscuda library is not loaded.");
+    if (TYPEOF(s_dims) != INTSXP || Rf_length(s_dims) < 5) Rf_error("rhat: dims must be an integer vector of length 5.");
+    if (TYPEOF(s_exp) != INTSXP || Rf_length(s_exp) < 2) Rf_error("rhat: exp range must be an integer vector of length 2.");
+    if (TYPEOF(s_qtab) != REALSXP) Rf_error("rhat: qtab must be numeric.");
     const int* d = INTEGER(s_dims);
     const int P = d[0], n = d[1], C = d[2], B = d[3], nt = d[4];
+    if (P < 1 || n < 1 || C < 1 || B < 1) Rf_error("rhat: invalid dimensions.");
     const double* src = NULL;
     if (!Rf_isNull(s_src)) {
-        if (XLENGTH(s_src) != (R_xlen_t)P * n * C * B) Rf_error("rhat: draws have the wrong length.");
+        if (TYPEOF(s_src) != REALSXP || XLENGTH(s_src) != (R_xlen_t)P * n * C * B) Rf_error("rhat: draws have the wrong length.");
         src = REAL(s_src);
     }
     if (n / 2 >= 2 && XLENGTH(s_qtab) < (R_xlen_t)4 * (n / 2) * C) Rf_error("rhat: normal-score table too short.");
@@ -447,4 +514,103 @@ SEXP C_brmscuda_get_state_rows(SEXP s_lo, SEXP s_hi) {
     if (g_state_rows(lo, hi, REAL(out)) != 0) Rf_error("no captured draws.");
     UNPROTECT(1);
     return out;
+}
+
+SEXP C_brmscuda_run_bart(
+    SEXP s_ints,       // [B, N_max, P, n_trees, n_chains, n_burn, n_post, thin, G, cache_trees]
+    SEXP s_dbls,       // [k_bart, power_bart, base_bart, theta]
+    SEXP s_N_vec,
+    SEXP s_X_row,
+    SEXP s_Y,
+    SEXP s_seeds,
+    SEXP s_X_grid_row,
+    SEXP s_dev_ids,
+    SEXP s_dev_weights
+) {
+    if (!g_bart_batch) Rf_error("brmscuda library is not loaded.");
+    const int* ip = INTEGER(s_ints);
+    int B = ip[0], N_max = ip[1], P = ip[2], n_trees = ip[3];
+    int n_chains = ip[4], n_burn = ip[5], n_post = ip[6], thin = ip[7];
+    int G = ip[8], cache_trees = ip[9];
+
+    const double* dp = REAL(s_dbls);
+    int n_dev = Rf_length(s_dev_ids);
+    uint64_t* seeds64 = (uint64_t*)R_alloc((size_t)B, sizeof(uint64_t));
+    const int* s32 = INTEGER(s_seeds);
+    for (int b = 0; b < B; ++b) seeds64[b] = (uint64_t)(uint32_t)s32[b];
+
+    SEXP out_gmean = (G > 0) ? PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * G)) : PROTECT(Rf_allocVector(REALSXP, 0));
+    SEXP out_gexc  = (G > 0) ? PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * G)) : PROTECT(Rf_allocVector(REALSXP, 0));
+    SEXP out_ms    = PROTECT(Rf_allocVector(REALSXP, n_dev));
+    for (int d = 0; d < n_dev; ++d) REAL(out_ms)[d] = 0.0;
+
+    char err_buf[256]; err_buf[0] = '\0';
+    int rc = g_bart_batch(
+        B, INTEGER(s_N_vec), N_max, P,
+        REAL(s_X_row), INTEGER(s_Y),
+        n_trees, dp[0], dp[1], dp[2],
+        n_chains, n_burn, n_post, thin, seeds64,
+        G, (G > 0 && s_X_grid_row != R_NilValue) ? REAL(s_X_grid_row) : NULL,
+        dp[3], cache_trees,
+        INTEGER(s_dev_ids), REAL(s_dev_weights), n_dev,
+        (G > 0) ? REAL(out_gmean) : NULL,
+        (G > 0) ? REAL(out_gexc)  : NULL,
+        REAL(out_ms), err_buf
+    );
+    if (rc != 0) {
+        UNPROTECT(3);
+        Rf_error("bartcuda_run_batch failed (%d): %s", rc, err_buf);
+    }
+
+    SEXP res = PROTECT(Rf_allocVector(VECSXP, 3));
+    SEXP nms = PROTECT(Rf_allocVector(STRSXP, 3));
+    SET_VECTOR_ELT(res, 0, out_gmean); SET_STRING_ELT(nms, 0, Rf_mkChar("epred_mean"));
+    SET_VECTOR_ELT(res, 1, out_gexc);  SET_STRING_ELT(nms, 1, Rf_mkChar("pr_exceed"));
+    SET_VECTOR_ELT(res, 2, out_ms);    SET_STRING_ELT(nms, 2, Rf_mkChar("dev_ms"));
+    Rf_setAttrib(res, R_NamesSymbol, nms);
+    UNPROTECT(5);
+    return res;
+}
+
+SEXP C_brmscuda_score_bart(
+    SEXP s_ints, // [dev_id, B, N_max, P_max, P, S_used]
+    SEXP s_N_vec,
+    SEXP s_in_R,
+    SEXP s_X_pat_row,
+    SEXP s_N_pop_vec,
+    SEXP s_X_pop_row
+) {
+    if (!g_bart_score) Rf_error("brmscuda library is not loaded.");
+    const int* ip = INTEGER(s_ints);
+    int dev_id = ip[0], B = ip[1], N_max = ip[2], P_max = ip[3], P = ip[4], S_used = ip[5];
+
+    SEXP out_all = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * S_used));
+    SEXP out_r   = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * S_used));
+    SEXP out_nr  = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * S_used));
+    SEXP out_pop = (P_max > 0) ? PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)B * P_max)) : PROTECT(Rf_allocVector(REALSXP, 0));
+
+    char err_buf[256]; err_buf[0] = '\0';
+    int rc = g_bart_score(
+        dev_id, B, N_max, P_max, P, S_used,
+        INTEGER(s_N_vec), INTEGER(s_in_R), REAL(s_X_pat_row),
+        INTEGER(s_N_pop_vec),
+        (P_max > 0 && s_X_pop_row != R_NilValue) ? REAL(s_X_pop_row) : NULL,
+        REAL(out_all), REAL(out_r), REAL(out_nr),
+        (P_max > 0) ? REAL(out_pop) : NULL,
+        err_buf
+    );
+    if (rc != 0) {
+        UNPROTECT(4);
+        Rf_error("bartcuda_score_subgroups failed (%d): %s", rc, err_buf);
+    }
+
+    SEXP res = PROTECT(Rf_allocVector(VECSXP, 4));
+    SEXP nms = PROTECT(Rf_allocVector(STRSXP, 4));
+    SET_VECTOR_ELT(res, 0, out_all); SET_STRING_ELT(nms, 0, Rf_mkChar("p_ALL"));
+    SET_VECTOR_ELT(res, 1, out_r);   SET_STRING_ELT(nms, 1, Rf_mkChar("p_R"));
+    SET_VECTOR_ELT(res, 2, out_nr);  SET_STRING_ELT(nms, 2, Rf_mkChar("p_NR"));
+    SET_VECTOR_ELT(res, 3, out_pop); SET_STRING_ELT(nms, 3, Rf_mkChar("p_pop_mean"));
+    Rf_setAttrib(res, R_NamesSymbol, nms);
+    UNPROTECT(6);
+    return res;
 }

@@ -83,9 +83,15 @@
     }
     return(as.integer(devs_df$device_id[which.max(speed)]))
   }
-  miss <- setdiff(devices, devs_df$device_id)
+  .check_devices_exist(devices, devs_df)
+}
+
+# Stops at ids that are not in `devs_df`. Nothing is checked if no GPU is listed.
+.check_devices_exist <- function(devices, devs_df = tryCatch(cuda_devices(), error = function(e) NULL)) {
+  if (is.null(devices)) return(NULL)
+  miss <- if (NROW(devs_df)) setdiff(devices, devs_df$device_id)
   if (length(miss)) {
-    stop("CUDA device(s) ", paste(miss, collapse = ", "), " not found; available: ",
+    stop("GPU(s) ", paste(miss, collapse = ", "), " not found; available: ",
          paste(devs_df$device_id, collapse = ", "), " (see cuda_devices()).", call. = FALSE)
   }
   devices

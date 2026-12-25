@@ -11,7 +11,7 @@ cat("brmscuda", as.character(packageVersion("brmscuda")), "| brms", as.character
 system("nvidia-smi --query-gpu=name,driver_version,compute_cap,memory.total --format=csv")
 res <- c(
   gpu      = ok("cuda_available()", stopifnot(cuda_available())),
-  compile  = ok("compile kernels (first run only)", brmscuda_compile()),
+  compile  = ok("compile the 0.1 kernel (first run only)", brmscuda_compile()),
   fit      = ok("brm_cuda(): smooth + random intercept", {
     set.seed(1); n <- 300
     d <- data.frame(x1 = rnorm(n), x2 = runif(n), g = factor(sample(1:8, n, TRUE)))
@@ -22,7 +22,7 @@ res <- c(
   }),
   summary  = ok("summary()", print(summary(fit))),
   rhat     = ok("Rhat < 1.05", stopifnot(max(brms::rhat(fit), na.rm = TRUE) < 1.05)),
-  epred    = ok("posterior_epred()", stopifnot(all(dim(posterior_epred(fit)) == c(2000, 300)))),
+  epred    = ok("posterior_epred()", stopifnot(all(dim(posterior_epred(fit)) == c(4000, 300)))),
   loo      = ok("loo()", print(loo(fit))),
   ce       = ok("conditional_effects()", conditional_effects(fit)),
   gp       = ok("brm_cuda(): HSGP", {

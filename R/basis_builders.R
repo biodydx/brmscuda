@@ -54,8 +54,8 @@ hsgp_spectral_constant <- function(
 #'   `sq_slambda` (length `M`), `k`, `c`, `M`, `dmax`, `cmeans`, `L`, `Ks`,
 #'   `freq1`, `freq2`, and `vars`.
 #' @export
-build_hsgp_basis_train <- function(df, vars, k = 12L, c = 1.5) {
-  if (missing(vars) || length(vars) != 2L) stop("`vars` must name the two GP covariates.", call. = FALSE)
+build_hsgp_basis_train <- function(df, vars = c("b1_use", "b2_use"), k = 12L, c = 1.5) {
+  if (length(vars) != 2L) stop("`vars` must name the two GP covariates.", call. = FALSE)
   k <- as.integer(k)
   X_raw <- cbind(as.numeric(df[[vars[1L]]]), as.numeric(df[[vars[2L]]]))
   key <- paste(X_raw[, 1L], X_raw[, 2L], sep = "\r")

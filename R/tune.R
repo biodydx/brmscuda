@@ -31,7 +31,7 @@
 
 #' Resident NUTS chains per SM for each kernel variant
 #'
-#' Asks the CUDA runtime how many chains of each kernel variant fit on one SM
+#' For the kernel of `engine = "legacy"`: asks the GPU how many chains of each variant fit on one SM
 #' of a device for a model with `M` design columns and `N_max` rows.
 #'
 #' @param device Integer 0-based CUDA device.
@@ -50,15 +50,16 @@ brmscuda_occupancy <- function(device = 0L, M = 10L, N_max = 200L, fp32_gemv = "
   }))
 }
 
-#' Tune brmscuda for the GPUs in this machine
+#' Tune the 0.1 kernel for the GPUs in this machine
 #'
 #' Times a short run of your model on each GPU with each kernel variant
 #' (4, 8 or 12 chains per SM), keeps the fastest per GPU, and measures each
 #' GPU's throughput so multi-GPU runs split datasets by real speed. Results
 #' are cached per GPU model and model shape (family, GP or not, precision,
-#' size class) in `brmscuda_cache_dir()`, and [brm_cuda()] /
-#' [brm_cuda_batch()] use them automatically (set
-#' `options(brmscuda.tune = FALSE)` to ignore the cache).
+#' size class) in `brmscuda_cache_dir()`, and [brm_cuda_draws()],
+#' [brmscuda_run_raw()] and [brm_cuda_batch()] with `engine = "legacy"` use them
+#' automatically (set `options(brmscuda.tune = FALSE)` to ignore the cache).
+#' The other engines need no tuning: their GPUs take work as they become free.
 #'
 #' Tuning never changes results: variants differ only in register allocation,
 #' so draws are bit-identical whichever variant runs. Precision
@@ -102,10 +103,12 @@ brmscuda_tune <- function(formula, data, family = NULL, prior = NULL,
     dl <- rep(list(data), B)
     seeds <- 7919L * seq_len(B)
     run <- function() {
-      r <- brm_cuda_batch(formula, data_list = dl, family = family, prior = prior, chains = chains,
-                          warmup = warmup, iter = iter, adapt_delta = adapt_delta,
-                          max_treedepth = max_treedepth, fp32_gemv = fp32_gemv, seeds = seeds,
-                          devices = d)
+      r <- suppressWarnings(brm_cuda_batch(
+        formula, data_list = dl, family = family, prior = prior, chains = chains,
+        warmup = warmup, iter = iter, adapt_delta = adapt_delta,
+        max_treedepth = max_treedepth, fp32_gemv = fp32_gemv, seeds = seeds,
+        devices = d, diagnostics = "summary", check_default_priors = FALSE, engine = "legacy"
+      ))
       max(r$gpu_ms) / 1000
     }
     .set_variant(d, 8L); invisible(run())  # warm-up: compile, load, prepare data

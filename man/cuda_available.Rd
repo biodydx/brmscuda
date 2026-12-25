@@ -12,8 +12,8 @@ shared library if not already cached. Defaults to \code{FALSE} for fast
 non-blocking capability checks.}
 }
 \value{
-Logical scalar (\code{TRUE} if an NVIDIA GPU + compiled or compilable
-CUDA backend are available, \code{FALSE} otherwise).
+Logical scalar: \code{TRUE} if there is an NVIDIA GPU with \code{nvcc}, or an
+AMD GPU with \code{hipcc} (Linux), and the backend is compiled or can be.
 }
 \description{
 Check whether CUDA hardware and the \code{brmscuda} toolchain are available

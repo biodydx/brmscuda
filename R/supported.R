@@ -1,44 +1,69 @@
-# What brmscuda supports, and loud rejection of everything else ---------------
+# What the package fits on the GPU -----------------------------------------------
 
 #' What brmscuda supports
 #'
-#' brmscuda runs one generic CUDA kernel that understands a fixed menu of
-#' model components. Anything outside this menu is rejected with an error
-#' (never silently changed). Use [brmscuda_check_model()] to test a model
-#' before fitting.
+#' Models outside this list are fitted with Stan by [brm_cuda()] (or rejected, with
+#' `fallback = "error"`). Use [brmscuda_check_model()] to test a model before fitting.
 #'
-#' @return A tibble with one row per component: `area`, `supported`, and
-#'   `notes`.
+#' @return A tibble with one row per component: `area`, `supported`, and `notes`.
+#' @seealso [brmscuda_check()], which also returns the parsed model.
 #' @export
 #' @examples
 #' brmscuda_supported()
 brmscuda_supported <- function() {
   tibble::tribble(
-    ~area,            ~supported,                                                     ~notes,
-    "family",         "bernoulli(logit), binomial(logit) with y | trials(n), gaussian(identity), poisson(log)",
-                      "Other families and links are rejected.",
-    "fixed effects",  "y ~ 1 + x1 + x2 + I(x1^2) + x1:x2 + factor(...)",
-                      "Columns are centred as in brms; b_Intercept is recovered after sampling. An intercept is required: 0 + ..., - 1 and 0 + Intercept are rejected.",
-    "smooths",        "s(x, bs = 'tp' | 'cr' | 'ps' ...), s(x1, x2), t2(x1, x2, ...)",
-                      "Exact brms/mgcv basis; up to 6 smoothing/group SDs in total.",
-    "group-level",    "(1 | g), (1 + x || g)",
-                      "Correlated effects (1 + x | g) are rejected.",
-    "Gaussian process", "one gp(x1, ..., k = <int>, c = <num>), cov = exp_quad | matern32 | matern52 | exponential",
-                      "Approximate (HSGP) only; exact GP, iso = FALSE, by =, and several gp() terms are rejected.",
-    "prior: b",       "normal(mu, sigma), student_t(nu, mu, sigma)",
-                      "brms's default flat prior on b is replaced by normal(0, 5); the message names the coefficients. options(brmscuda.flat_b = 'error') makes this an error instead. Other distributions and bounds are rejected.",
-    "prior: Intercept", "normal(mu, sigma), student_t(nu, mu, sigma)",
-                      "Applies to the centred intercept, as in brms.",
-    "prior: sd, sds, sdgp, sigma, lscale", "normal(0, s) and student_t(nu, 0, s) (half), exponential(rate), lognormal(mu, s), inv_gamma(a, b)",
-                      "One prior per class: term- or group-specific SD priors that differ are rejected.",
-    "limits",         "N <= 1024 rows and M <= 700 coefficient columns per dataset",
-                      "Shared-memory limits of the one-block-per-chain kernel.",
-    "data",           "complete data (brm_cuda_batch); brm_cuda() drops incomplete rows as brms does",
-                      "brm_cuda_batch() stops on missing values and on datasets whose design differs from dataset 1.",
-    "not supported",  "distributional/non-linear/multivariate formulas, me(), mo(), mi(), cs(), autocorrelation, offsets, weights, censoring, truncation, se(), horseshoe(), R2D2(), lasso(), constant()",
-                      "Rejected with an explanatory error."
+    ~area, ~supported, ~notes,
+    "GPU", "NVIDIA (CUDA), AMD (ROCm on Linux)", "See cuda_devices().",
+    "family: continuous", "gaussian, student, skew_normal, lognormal, shifted_lognormal, Gamma, exponential, weibull, frechet, inverse.gaussian, Beta, exgaussian, asym_laplace, von_mises",
+      "With the links that brms offers.",
+    "family: discrete", "bernoulli, binomial, beta_binomial, poisson, geometric, negbinomial, negbinomial2, discrete_weibull", "",
+    "family: ordinal and categorical", "cumulative, sratio, cratio, acat, categorical", "categorical: logit link.",
+    "family: hurdle and zero-inflated", "hurdle_poisson, hurdle_negbinomial, hurdle_gamma, hurdle_lognormal, zero_inflated_poisson, zero_inflated_negbinomial, zero_inflated_binomial, zero_inflated_beta_binomial, zero_inflated_beta, zero_inflated_asym_laplace, zero_one_inflated_beta", "",
+    "population-level terms", "any formula, with or without intercept, offset(), mo(), cs(), me(), mi()", "",
+    "smooths", "s(), t2()", "All mgcv bases.",
+    "group-level terms", "(1 | g), (1 + x || g), (1 + x | g), (1 | a/b), (1 | ID | g), gr(by = ), mm()", "Correlated blocks of up to 8 coefficients.",
+    "Gaussian processes", "gp() exact and approximate (k = , c = ), by =, iso = FALSE; exp_quad, matern32, matern52, exponential", "Exact GPs for small data only.",
+    "distributional parameters", "sigma ~, phi ~, shape ~, nu ~, hu ~, zi ~, ...", "",
+    "response terms", "weights(), trials(), rate(), subset(), cens(), trunc(), se()", "",
+    "model structures", "multivariate, non-linear (nl = TRUE), mixture(), ar(), ma(), arma()", "",
+    "priors", "normal, student_t, cauchy, double_exponential, exponential, gamma, uniform, inv_gamma, lognormal, beta, logistic, lkj, dirichlet, horseshoe(), R2D2(), constant(), flat; bounds lb and ub",
+      "Flat priors stay flat, as in brms.",
+    "fitted with Stan", "stanvars, custom families, car(), sar(), cosy(), fcor(), lasso(), known group covariances",
+      "brmscuda_check_model() gives the reason for any model."
   )
 }
+
+#' Check whether a model can run on the GPU
+#'
+#' Builds the model with brms, without compiling anything, and lists what the GPU
+#' engines do not support.
+#'
+#' @inheritParams brmscuda_log_prob
+#' @param error If `TRUE` (default), stop if there are problems; if `FALSE`, return them.
+#' @return Invisibly, a character vector of problems (empty if the model is supported).
+#' @seealso [brmscuda_supported()], [brmscuda_check()]
+#' @export
+#' @examples
+#' d <- data.frame(x = rnorm(20), y = rbinom(20, 1, 0.5))
+#' brmscuda_check_model(y ~ x, d)
+brmscuda_check_model <- function(formula, data, family = NULL, prior = NULL, error = TRUE) {
+  error <- .validate_flag(error, "error")
+  data <- .plain_data(data)
+  chk <- brmscuda_check(formula, data, .model_family(formula, data, family, "brmscuda_check_model"), prior)
+  probs <- if (isTRUE(chk$supported)) character(0) else
+    vapply(chk$reasons, .fallback_reasons, "", USE.NAMES = FALSE)
+  if (length(probs) && error) .stop_unsupported(probs)
+  invisible(probs)
+}
+
+.stop_unsupported <- function(probs) {
+  stop("This model is not supported by brmscuda:\n",
+       paste0("  - ", unique(probs), collapse = "\n"),
+       "\nSee brmscuda_supported() for what is supported; brm_cuda() fits it with Stan instead.",
+       call. = FALSE)
+}
+
+# Prior and formula checks of the 0.1 kernel (engine = "legacy") -------------------
 
 .POS_CLASSES <- c("sd", "sds", "sdgp", "sigma", "lscale")
 .OK_CLASSES  <- c("b", "Intercept", .POS_CLASSES)
@@ -182,32 +207,4 @@ brmscuda_supported <- function() {
   # term such as (0 + factor(a) | g) can give several correlated coefficients).
   probs <- c(probs, .correlated_re(skel))
   probs
-}
-
-#' Check whether a model can run on brmscuda
-#'
-#' Builds the model skeleton with brms (no Stan compilation) and runs the same
-#' validation as [brmscuda_parse_model()] (family, formula terms, priors and
-#' their parameter domains, GP settings, size limits, finite design matrices),
-#' so a model reported as supported is one the parser builds. Problems found
-#' are reported together; a problem that prevents further checks (such as an
-#' unsupported family) ends the check.
-#'
-#' @inheritParams brmscuda_parse_model
-#' @param error If `TRUE` (default), stop with all problems listed; if
-#'   `FALSE`, return them.
-#' @return Invisibly, a character vector of problems (empty if supported).
-#' @export
-brmscuda_check_model <- function(formula, data, family = NULL, prior = NULL,
-                                 error = TRUE) {
-  probs <- .build_plan(formula, data, family = family, prior = prior, collect = TRUE)$problems
-  if (length(probs) && isTRUE(error)) .stop_unsupported(probs)
-  invisible(probs)
-}
-
-.stop_unsupported <- function(probs) {
-  stop("This model is not supported by brmscuda:\n",
-       paste0("  - ", unique(probs), collapse = "\n"),
-       "\nSee brmscuda_supported() for what is supported; fit it with brms::brm() instead.",
-       call. = FALSE)
 }

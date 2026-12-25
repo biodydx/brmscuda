@@ -2,12 +2,12 @@
 % Please edit documentation in R/brm_cuda.R
 \name{cuda_epred}
 \alias{cuda_epred}
-\title{Compute posterior expected-value draws or summaries from a \code{brmscuda_fit}}
+\title{Compute posterior expected-value draws or summaries}
 \usage{
 cuda_epred(object, newdata = NULL, summary = FALSE, probs = c(0.025, 0.975))
 }
 \arguments{
-\item{object}{A \code{brmscuda_fit} object returned by \code{\link[=brm_cuda_draws]{brm_cuda_draws()}}.}
+\item{object}{A fit returned by \code{\link[=brm_cuda]{brm_cuda()}}, in any of its return types.}
 
 \item{newdata}{Optional \code{data.frame} of new observations. Defaults to the
 training dataset.}
@@ -22,10 +22,5 @@ returns a summary \code{tibble} with \code{Estimate}, \code{Est.Error}, and quan
 Numeric matrix \verb{[S_draws x N_new]} or a summary \code{tibble}.
 }
 \description{
-Compute posterior expected-value draws or summaries from a \code{brmscuda_fit}
-}
-\details{
-As \code{brms::posterior_epred()}: for binomial models the expected
-count \code{trials * p} (so \code{newdata} must contain the trials variable); the
-probability scale otherwise.
+Compute posterior expected-value draws or summaries
 }

@@ -1,32 +1,37 @@
 Package: brmscuda
-Title: Batched No-U-Turn Sampling for 'brms' Models on NVIDIA GPUs
-Version: 0.1.0
+Title: Fit 'brms' Models on NVIDIA and AMD GPUs
+Version: 0.2.0
 Authors@R:
     person("Paul", "Steven", email = "236044905+biodydx@users.noreply.github.com", role = c("aut", "cre"))
-Description: Compiles and executes Bayesian generalized linear, additive
-    smooth ('mgcv' thin-plate and tensor-product splines), random-effects, and
-    Hilbert-space Gaussian process ('gp') models specified with 'brms' formulas
-    and priors on consumer and datacenter NVIDIA GPUs using native CUDA C++.
-    Each Markov chain runs in its own CUDA thread-block, so chains whose
-    No-U-Turn Sampling (NUTS) trajectories differ in length do not wait for
-    one another, while the block's threads share each chain's
-    likelihood and gradient work. This lets hundreds or thousands of
-    independent datasets (such as clinical trial simulations, bootstrap
-    replicates or Simulation-Based Calibration) be fitted in one batch on
-    one or more GPUs. Results can be returned as 'brmsfit' objects.
+Description: Compiles and executes Bayesian regression models specified with
+    'brms' formulas and priors on NVIDIA GPUs with 'CUDA' and on AMD GPUs with
+    'ROCm'. Supports 38 likelihood families, hierarchical and
+    correlated group-level effects, distributional parameters, 'mgcv' smooths,
+    exact and Hilbert-space Gaussian processes, ordinal, categorical, hurdle
+    and zero-inflated, censoring/truncation, measurement-error, multivariate,
+    non-linear, mixture, and autoregressive models, checked against the 'Stan'
+    log density and gradients, with diagonal or dense mass matrices,
+    native 'brmsfit' output, and automatic Stan fallback for unsupported syntax.
+    Every Markov chain runs dynamic multinomial No-U-Turn Sampling (NUTS) on its
+    own block of GPU threads, so that hundreds or thousands of independent
+    datasets (such as clinical trial simulations, bootstrap replicates, or
+    simulation-based calibration) can be fitted at the same time on one or
+    several GPUs.
 License: MIT + file LICENSE
+Copyright: See file inst/COPYRIGHTS for code from the Stan Math Library.
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
 Depends:
-    R (>= 4.1.0)
+    R (>= 4.1.0),
+    brms (>= 2.23.0)
 Imports:
-    brms (>= 2.21.0),
-    digest,
+    methods,
     mgcv,
+    parallel,
     posterior,
     rlang,
-    methods,
-    parallel,
+    rstan,
+    splines,
     stats,
     tibble,
     tools,
@@ -36,7 +41,7 @@ Additional_repositories: https://stan-dev.r-universe.dev
 Suggests:
     cmdstanr,
     knitr,
-    rstan,
+    mice,
     rmarkdown,
     testthat (>= 3.0.0)
 Config/testthat/edition: 3

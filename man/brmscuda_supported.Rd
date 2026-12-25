@@ -7,15 +7,15 @@
 brmscuda_supported()
 }
 \value{
-A tibble with one row per component: \code{area}, \code{supported}, and
-\code{notes}.
+A tibble with one row per component: \code{area}, \code{supported}, and \code{notes}.
 }
 \description{
-brmscuda runs one generic CUDA kernel that understands a fixed menu of
-model components. Anything outside this menu is rejected with an error
-(never silently changed). Use \code{\link[=brmscuda_check_model]{brmscuda_check_model()}} to test a model
-before fitting.
+Models outside this list are fitted with Stan by \code{\link[=brm_cuda]{brm_cuda()}} (or rejected, with
+\code{fallback = "error"}). Use \code{\link[=brmscuda_check_model]{brmscuda_check_model()}} to test a model before fitting.
 }
 \examples{
 brmscuda_supported()
+}
+\seealso{
+\code{\link[=brmscuda_check]{brmscuda_check()}}, which also returns the parsed model.
 }

@@ -84,7 +84,7 @@ __device__ __forceinline__ void eval_pos_prior_logp_grad(
         grad_u_out = -d * inv_v;
     } else {
         // Inv-Gamma(alpha = p1, beta = p2) on val = exp(u)
-        double b_over_v = p2 / fmax(val, 1e-30);
+        double b_over_v = p2 * exp(-u);
         lp_out     = -p1 * u - b_over_v;
         grad_u_out = -p1 + b_over_v;
     }
@@ -631,14 +631,11 @@ composable_nuts_kernel(
     const double* col_aux = (col_aux_all != nullptr) ? (col_aux_all + (size_t)b * M) : nullptr;
 
     int family_id = d_spec_ints[0];
-    int n_sd      = d_spec_ints[1];
     int has_gp    = d_spec_ints[2];
     int gp_cov    = d_spec_ints[3];
     int D_gp      = d_spec_ints[4];
-    int has_sigma = d_spec_ints[5];
     int idx_gp    = d_spec_ints[6];
     int idx_z     = d_spec_ints[7];
-    int idx_sig_y = idx_gp + (has_gp ? 2 : 0);
 
     double* ws = workspace + (size_t)cid * TOTAL_WS_SLOTS * D;
     double* q0      = ws + WS_Q0 * D;
@@ -1660,13 +1657,14 @@ static int run_shard_composable(
         const bool need_f32_row = (use_fp32_gemv == 1 || use_fp32_gemv == 2);
         const bool need_f32_col = (use_fp32_gemv == 1);
         if (need_f32_row || need_f32_col) {
-            std::vector<float> h_row(x_elems), h_col(x_elems);
+            std::vector<float> h_row(need_f32_row ? x_elems : 0);
+            std::vector<float> h_col(need_f32_col ? x_elems : 0);
             for (int b = 0; b < B_shard; ++b) {
                 for (int i = 0; i < N_max; ++i) {
                     for (int m = 0; m < M; ++m) {
                         float v = (float)X_row_sh[((size_t)b * N_max + i) * M + m];
-                        h_row[((size_t)b * N_max + i) * M + m] = v;
-                        h_col[((size_t)b * M + m) * N_max + i] = v;
+                        if (need_f32_row) h_row[((size_t)b * N_max + i) * M + m] = v;
+                        if (need_f32_col) h_col[((size_t)b * M + m) * N_max + i] = v;
                     }
                 }
             }
@@ -1947,7 +1945,16 @@ BRMSCUDA_EXPORT int brmscuda_run_batch(
     for (auto& th : workers) th.join();
 
     for (int d = 0; d < use_ndev; ++d) {
-        if (rc[d] != 0) { strncpy(err_out, &errs[d * 256], 255); return rc[d]; }
+        if (rc[d] != 0) {
+            if (weights_mode == 2) {
+                g_cached_weights.clear(); g_cached_B = g_cached_S = g_cached_M = 0;
+            }
+            if (g_capture_state) {
+                g_state_draws.clear(); g_samp_draws.clear(); g_state_B = g_state_S = g_state_D = 0;
+            }
+            strncpy(err_out, &errs[d * 256], 255);
+            return rc[d];
+        }
     }
     return 0;
 }
@@ -2181,3 +2188,5 @@ BRMSCUDA_EXPORT int brmscuda_query_devices(int* n_dev_out, char* info_buf, int b
     }
     return 0;
 }
+
+#include "bart_kernel.cuh"

@@ -8,10 +8,11 @@ cuda_devices()
 }
 \value{
 A \link[tibble:tibble]{tibble::tibble} with columns \code{device_id}, \code{name}, \code{vram_mb},
-\code{sm_arch}, \code{sm_count}, and \code{suggested_weight}.
+\code{sm_arch}, \code{sm_count}, and \code{suggested_weight} (one row per GPU, zero rows
+without a usable GPU).
 }
 \description{
-Compiles and loads the \code{brmscuda} runtime if needed, then queries the CUDA
-runtime API (\code{cudaGetDeviceProperties}) for device ordering, VRAM capacity,
-streaming multiprocessor count, and suggested initial batch-sharding weights.
+Asks the CUDA driver for the devices in CUDA order. By default CUDA puts the
+fastest GPU first, so these ids can differ from the ones \code{nvidia-smi} prints.
+All \code{device} and \code{devices} arguments of this package use the ids shown here.
 }

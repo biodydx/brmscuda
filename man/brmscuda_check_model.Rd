@@ -2,33 +2,29 @@
 % Please edit documentation in R/supported.R
 \name{brmscuda_check_model}
 \alias{brmscuda_check_model}
-\title{Check whether a model can run on brmscuda}
+\title{Check whether a model can run on the GPU}
 \usage{
 brmscuda_check_model(formula, data, family = NULL, prior = NULL, error = TRUE)
 }
 \arguments{
-\item{formula}{A formula or \code{brms::brmsformula} object.}
+\item{formula, data, prior}{As in \code{\link[=brm_cuda]{brm_cuda()}}.}
 
-\item{data}{A \code{data.frame} containing model variables.}
+\item{family}{Model family. \code{NULL} (default) uses the family in a \code{brms::bf()}
+formula, else \code{bernoulli()} for a binary response and \code{gaussian()} for others.}
 
-\item{family}{Model family: \code{brms::bernoulli()}, \code{stats::binomial()},
-\code{stats::gaussian()}, or \code{stats::poisson()}. \code{NULL} (default) uses the family
-given in a \code{brms::bf(..., family = )} formula, else \code{bernoulli()}. A family
-given both in the formula and here must agree.}
-
-\item{prior}{Optional \code{brmsprior} object created via \code{brms::prior()}.}
-
-\item{error}{If \code{TRUE} (default), stop with all problems listed; if
-\code{FALSE}, return them.}
+\item{error}{If \code{TRUE} (default), stop if there are problems; if \code{FALSE}, return them.}
 }
 \value{
-Invisibly, a character vector of problems (empty if supported).
+Invisibly, a character vector of problems (empty if the model is supported).
 }
 \description{
-Builds the model skeleton with brms (no Stan compilation) and runs the same
-validation as \code{\link[=brmscuda_parse_model]{brmscuda_parse_model()}} (family, formula terms, priors and
-their parameter domains, GP settings, size limits, finite design matrices),
-so a model reported as supported is one the parser builds. Problems found
-are reported together; a problem that prevents further checks (such as an
-unsupported family) ends the check.
+Builds the model with brms, without compiling anything, and lists what the GPU
+engines do not support.
+}
+\examples{
+d <- data.frame(x = rnorm(20), y = rbinom(20, 1, 0.5))
+brmscuda_check_model(y ~ x, d)
+}
+\seealso{
+\code{\link[=brmscuda_supported]{brmscuda_supported()}}, \code{\link[=brmscuda_check]{brmscuda_check()}}
 }

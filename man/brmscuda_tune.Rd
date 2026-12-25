@@ -2,7 +2,7 @@
 % Please edit documentation in R/tune.R
 \name{brmscuda_tune}
 \alias{brmscuda_tune}
-\title{Tune brmscuda for the GPUs in this machine}
+\title{Tune the 0.1 kernel for the GPUs in this machine}
 \usage{
 brmscuda_tune(
   formula,
@@ -51,9 +51,10 @@ Times a short run of your model on each GPU with each kernel variant
 (4, 8 or 12 chains per SM), keeps the fastest per GPU, and measures each
 GPU's throughput so multi-GPU runs split datasets by real speed. Results
 are cached per GPU model and model shape (family, GP or not, precision,
-size class) in \code{brmscuda_cache_dir()}, and \code{\link[=brm_cuda]{brm_cuda()}} /
-\code{\link[=brm_cuda_batch]{brm_cuda_batch()}} use them automatically (set
-\code{options(brmscuda.tune = FALSE)} to ignore the cache).
+size class) in \code{brmscuda_cache_dir()}, and \code{\link[=brm_cuda_draws]{brm_cuda_draws()}},
+\code{\link[=brmscuda_run_raw]{brmscuda_run_raw()}} and \code{\link[=brm_cuda_batch]{brm_cuda_batch()}} with \code{engine = "legacy"} use them
+automatically (set \code{options(brmscuda.tune = FALSE)} to ignore the cache).
+The other engines need no tuning: their GPUs take work as they become free.
 }
 \details{
 Tuning never changes results: variants differ only in register allocation,

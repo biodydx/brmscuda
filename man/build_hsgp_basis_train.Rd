@@ -4,7 +4,7 @@
 \alias{build_hsgp_basis_train}
 \title{Build exact \code{brms}-compatible 2D HSGP training basis and eigenvalues}
 \usage{
-build_hsgp_basis_train(df, vars, k = 12L, c = 1.5)
+build_hsgp_basis_train(df, vars = c("b1_use", "b2_use"), k = 12L, c = 1.5)
 }
 \arguments{
 \item{df}{Data frame containing the two continuous covariates named in \code{vars}.}

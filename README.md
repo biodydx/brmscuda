@@ -4,63 +4,63 @@
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 <!-- badges: end -->
 
-brmscuda runs the No-U-Turn Sampler (NUTS) on NVIDIA GPUs using familiar brms syntax.
-It allows for many independent datasets to be fit in parallel, which can offer significant speedups vs CPU-based sampling.
+brmscuda runs `brms` models on NVIDIA and AMD GPUs with the No-U-Turn Sampler (NUTS).
+You write the model as in brms and get a normal `brmsfit` back.
+It can also fit thousands of datasets with the same model in one call, which is where a GPU gains the most over a CPU.
 
-It's experimental & supports a subset of brms (logistic, binomial,
-Gaussian and Poisson models with fixed effects, splines, simple random effects
-and one approximate GP), and each dataset can have at most 1,024 rows. Anything
-else is rejected with an error. Check it against `brms::brm()` on your own
-model before relying on it. Not affiliated with brms or Stan.
+It is experimental. Compare it with `brms::brm()` on your own model before relying on it.
+Not affiliated with brms or Stan.
 
 ## Installation
 
-You need an NVIDIA GPU, the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads)
-(tested with 13.4) and R build tools: Rtools on Windows, plus Visual Studio
-Build Tools with "Desktop development with C++". A multi-core CPU helps for
-big batches of spline or GP models.
+You need:
 
-```r
-install.packages("brmscuda", type = "source",
-                 repos = c("https://biodydx.r-universe.dev", "https://cloud.r-project.org"))
+- an NVIDIA GPU and the [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (Windows or Linux), or an AMD GPU and ROCm (Linux, tested on MI50 cards with ROCm 7.2.1);
+- R build tools. On Windows that is Rtools, plus Visual Studio Build Tools with "Desktop development with C++".
 
-library(brmscuda)
-packageVersion("brmscuda")   # 0.1.0
-cuda_devices()   # first call compiles the kernel for your GPU (about 2 minutes, once)
-```
-
-To install 0.1.0 directly from GitHub, run this in a fresh R session.
+This is the test branch of version 0.2.0. Install it in a fresh R session:
 
 ```r
 install.packages("remotes", repos = "https://cloud.r-project.org")
-remotes::install_github("biodydx/brmscuda@v0.1.0", upgrade = "never")
+remotes::install_github("biodydx/brmscuda@v0.2.0", upgrade = "never")
+
+library(brmscuda)            # attaches brms
+packageVersion("brmscuda")   # 0.2.0
+cuda_devices()               # the GPUs it can use
 ```
+
+The released version, 0.1.0, is on [R-universe](https://biodydx.r-universe.dev).
+
+A new model compiles once, in 15 to 30 seconds, and is then kept on disk. Changing the data or running more chains does not compile it again.
 
 ## Quick start
 
-Example - Biomarker Enrichment Trial: two arms, and you think the drug works
-better in biomarker-positive patients. Model is therefore a BLRM with a treatment by
-biomarker interaction. For one dataset, swap `brm()` for `brm_cuda()` and you
-get a normal `brmsfit` back.
+Add `backend = "cuda"` to a call of `brm()`:
 
 ```r
-library(brms); library(brmscuda)
+library(brmscuda)
 
+fit <- brm(count ~ zAge + zBase * Trt + (1 | patient), data = epilepsy,
+           family = poisson(), backend = "cuda")
+summary(fit); loo(fit); update(fit, formula. = ~ . - zAge)
+```
+
+After `options(brms.backend = "cuda")`, scripts that call `brm()` need no change.
+
+### Many datasets
+
+Example: a biomarker enrichment trial with two arms, where the drug may work better in
+biomarker-positive patients. The model is a logistic regression with a treatment by biomarker
+interaction. Simulate the trials and fit them all in one call. Each trial ends in all-comers,
+enrich (BM+ only) or stop.
+
+```r
 sim_trial <- function(n = 200) {
   arm <- rep(0:1, n / 2); bmpos <- rbinom(n, 1, 0.5)
   p <- ifelse(arm == 0, 0.25, ifelse(bmpos == 1, 0.45, 0.28))   # works mainly in BM+
   data.frame(arm, bmpos, y = rbinom(n, 1, p))
 }
 pri <- c(prior(normal(-1, 1.5), class = Intercept), prior(normal(0, 1.5), class = b))
-
-fit <- brm_cuda(y ~ arm * bmpos, data = sim_trial(), family = bernoulli(), prior = pri)
-summary(fit); hypothesis(fit, "arm + arm:bmpos > 0")   # effect in BM+
-```
-
-For operating characteristics, simulate lots of trials and fit them all in one
-call. Each trial ends in all-comers, enrich (BM+ only) or stop.
-
-```r
 trials <- replicate(1000, sim_trial(), simplify = FALSE)
 
 fit <- brm_cuda_batch(y ~ arm * bmpos, data_list = trials, family = bernoulli(), prior = pri,
@@ -75,53 +75,80 @@ table(decision) / 1000
 fit$diagnostics                                                # R-hat and divergences per trial
 ```
 
-That's 1,000 full NUTS fits in about 20 seconds on the 5060 Ti. A
-full operating-characteristics example is `demo("oc_simulation", package = "brmscuda")`.
+That is 1,000 full NUTS fits in 1.5 seconds on an RTX 5060 Ti, once the first call has compiled the
+model. With version 0.1 it took about 20 seconds.
+`demo("oc_simulation", package = "brmscuda")` is a full operating-characteristics example.
+
+### BART
+
+`bart_cuda()` fits Bayesian additive regression trees to one or many datasets, with priors and
+defaults as in `dbarts`:
+
+```r
+fit <- bart_cuda(y ~ arm + bmpos, trials, family = bernoulli("probit"),
+                 newdata = expand.grid(arm = 0:1, bmpos = 0:1), theta = 0.3)
+fit$predictions[[1]]   # mean, sd, R-hat and Pr(rate >= 0.3) for each row of `newdata`
+```
+
+## What runs on the GPU
+
+| | |
+|---|---|
+| Continuous | `gaussian`, `student`, `skew_normal`, `lognormal`, `shifted_lognormal`, `gamma`, `exponential`, `weibull`, `frechet`, `inverse.gaussian`, `beta`, `exgaussian`, `asym_laplace`, `von_mises` |
+| Binary and counts | `bernoulli`, `binomial`, `beta_binomial`, `poisson`, `geometric`, `negbinomial`, `negbinomial2`, `discrete_weibull` |
+| Ordinal, categorical | `cumulative`, `sratio`, `cratio`, `acat`, `categorical` |
+| Hurdle, inflated | `hurdle_*` and `zero_inflated_*` for the usual families, `zero_one_inflated_beta` |
+| Group-level terms | `(1 + x \| g)`, `(1 + x \|\| g)`, `(1 \| a / b)`, `(1 \| ID \| g)`, `gr(g, by = )`, `mm()` |
+| Smooths and GPs | `s()`, `t2()`, `gp(x, k = , c = )`, exact `gp()` with up to 64 distinct points |
+| Other terms | `mo()`, `cs()`, `me()`, `mi()`, `offset()`, `trials()`, `weights()`, `rate()`, `cens()`, `trunc()`, `se()` |
+| Model types | distributional (`sigma ~ x`), multivariate, non-linear, mixture, `ar()`, `ma()` |
+| Priors | the usual densities with bounds, `lkj()`, `dirichlet()`, `horseshoe()`, `R2D2()`, `constant()` |
+
+Anything else, such as `stanvars`, `car()` or `gr(cov = )`, is fitted with Stan, and a message says
+so. `brmscuda_check()` tells you in advance, and `fallback = "error"` stops instead.
+`brmscuda_supported()` has the details.
 
 ## Validate a trial
 
-Use the data and priors from the fit. The first call compiles the brms model
-with cmdstanr and CmdStan, then compares double-precision log densities
-(up to a constant) and gradients at 25 shared parameter points.
+Compare the GPU's log density and gradient with Stan's for your data and priors (this compiles the
+Stan model, so it needs cmdstanr and CmdStan):
 
 ```r
-brmscuda_check_density(y ~ arm * bmpos, trials[[1]], prior = pri)
+brmscuda_check_density(y ~ arm * bmpos, trials[[1]], family = bernoulli(), prior = pri)
 ```
 
-For a separate, balanced `y ~ arm` logistic model with normal(0, 2.5)
-priors on the centred intercept and slope, integrate the posterior directly.
-For example, with 26 control and 51 treatment responses out of 100 per arm,
-run `brmscuda_quadrature(26, 51)`. See the vignette for a comparison with GPU draws.
+For a balanced `y ~ arm` logistic model with normal(0, 2.5) priors, `brmscuda_quadrature(26, 51)`
+integrates the posterior directly, here for 26 and 51 responses out of 100 per arm.
+
+The package itself was compared with Stan on 163 models. `vignette("validation")` lists all checks,
+what they found and what was not checked.
 
 ## Benchmarks
 
-My PC: Ryzen 9 5950X running brms + CmdStan on 16 workers, vs an RTX 5060 Ti,
-and then with an RTX 3060 added. Same data, priors and sampler settings on both
-sides, compilation excluded. Times are per fit. The CPU did 128 fits and the
-GPUs 1,024 (512 for the 20×20 GP), starting with the same 128 datasets. The
-BLRM is the enrichment model above (200 patients per trial); the splines and
-GPs are 2D surfaces with 150 rows and a binary outcome.
+Speedup for 1,000 datasets with 4 chains each (500 warmup and 500 sampling iterations) over a Ryzen 9
+5950X that runs CmdStan (`dbarts` for BART) on all cores. GPU times are for the whole call, CPU times
+for the sampler alone, compilation excluded on both sides.
 
-| Model | CPU | 5060 Ti | Both GPUs |
-|---|---|---|---|
-| BLRM, enrichment design | 0.29 s | 0.027 s (10.5×) | 0.018 s (16.3×) |
-| P-spline, 8×8 | 0.67 s | 0.18 s (3.8×) | 0.08 s (8.4×) |
-| P-spline, 16×16 | 1.26 s | 0.24 s (5.3×) | 0.18 s (7.0×) |
-| Thin-plate spline, k = 25 | 0.55 s | 0.09 s (6.5×) | 0.07 s (8.4×) |
-| 2D Matérn GP, 12×12 | 1.68 s | 0.35 s (4.8×) | 0.24 s (7.0×) |
-| 2D GP, 12×12 | 1.39 s | 0.33 s (4.2×) | 0.23 s (6.0×) |
-| 2D GP, 20×20 | 3.20 s | 0.76 s (4.2×) | 0.57 s (5.6×) |
+| Model | RTX 5060 Ti | with an RTX 3060 added |
+|---|---:|---:|
+| Bernoulli, 2 covariates (200 rows) | 72x | 105x |
+| Bernoulli, `s(x) + z` (500 rows) | 103x | 105x |
+| Bernoulli, `(1 + x \| g)` (600 rows) | 57x | 63x |
+| Negative binomial, 3 covariates (500 rows) | 69x | 77x |
+| Gaussian, `gp(x, k = 10)` (200 rows) | 59x | 55x |
+| Gaussian, `(1 \| g)` (300 rows) | 24x | 24x |
+| Ordinal (200 rows) | 25x | 25x |
+| BART, binary, 200 trees (500 rows) | 21x | 29x |
+| Censored gaussian (200 rows) | 8.7x | 7.8x |
+| Mixture of two gaussians (200 rows) | 5.3x | 6.1x |
+| Non-linear, exponential decay (200 rows) | 4.2x | 5.5x |
 
-The GPU needs big batches to pay off, so these are throughput numbers, not how
-long one fit takes. Simple regressions gain the most. GPU and CPU predictions
-agreed to within 0.002 on every model. Both samplers had divergences
-on 15–45% of the GP trials, even at `adapt_delta = 0.98`, so check those fits.
-The scripts are in `inst/benchmarks` and the details are in the manual.
+A second GPU does not help where preparing the data on the CPU takes most of the time. A single
+small fit gains much less, mostly 2x to 4.5x, plus the time to compile a new model.
 
 ## More
 
-- `vignette("brmscuda")`: the manual. What's supported, batch rules,
-  diagnostics, precision, how it differs from Stan, validation results.
-- `brmscuda_supported()` lists what's supported, and
-  `brmscuda_check_model()` tells you whether your model will run.
+- `vignette("brmscuda")`: the manual, with setup, batches, diagnostics and precision.
+- `vignette("validation")`: how the results were checked.
+- `NEWS.md`: what changed from 0.1.
 - [REFERENCES.md](REFERENCES.md) for the algorithms. MIT licence.

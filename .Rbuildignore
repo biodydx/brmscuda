@@ -3,7 +3,10 @@
 ^README\.Rmd$
 ^\.git$
 ^\.gitignore$
+^dev$
 ^\.lib$
 ^tmp$
 ^docker$
 ^REFERENCES\.md$
+^\.github$
+^CONTRIBUTING\.md$

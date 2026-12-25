@@ -1,0 +1,135 @@
+---
+title: "How the results were checked"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{How the results were checked}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+This page lists the checks behind `brmscuda`: what was compared, on which GPU, with which build, and what came out. The scripts are in `inst/validation`.
+
+How to read the numbers:
+
+- *z* is a difference divided by its Monte Carlo error. If two samplers have the same posterior, z values have a root mean square (rms) of about 1. Larger values mean a real difference.
+- Differences "in sd" are divided by the posterior standard deviation of the parameter. A difference of 0.05 sd is invisible in any summary.
+- *Coverage* is the share of simulated datasets whose interval contains the true value.
+
+The builds are named in the tables. **Early 0.2.0** and **fast engines** are development versions, the second with the new batch engines but before the AMD port. **Merged** is the present code of these engines, for both vendors. The kernel of 0.1 (`engine = "legacy"`) has its own section.
+
+## Posteriors
+
+### Against Stan
+
+| Check | GPU | Build | Result |
+|---|---|---|---|
+| Log density and gradient, 163 models | RTX 3060 | merged | 163 of 163 within 1e-8 (density) and 1e-7 (gradient), relative |
+| Means, sds, 5% and 95% quantiles, 163 models | RTX 3060 | merged | 163 of 163; one of them (`b35_cat_re_two_offset`) on the allowed repeat with new data |
+| Simulation-based calibration, 54 models, 500 datasets each | RTX 3060 | merged | 54 of 54, no repeats. With early 0.2.0 the lognormal model failed twice at 500 datasets and passed two runs with 20,000 |
+| `brmsfit` methods, 163 models | RTX 3060 | merged | 163 of 163 |
+| 10 large models (up to 100,000 rows or 10,000 coefficients) | RTX 3060 | merged | z rms 0.89 to 1.08; largest difference 0.095 sd; sd ratios 0.91 to 1.10 |
+| Exact `gp()` on raw salaries, 320,000 draws against 96,000 of Stan | RTX 3060 | merged | 47 parameters and fitted values: z rms 1.11 (means) and 0.86 to 1.17 (five quantiles); no quantile differs by more than 0.050 sd |
+| Models on raw data scales, against Stan on rescaled data | RTX 3060 | merged | z rms 0.56 to 1.71; largest difference of a mean 0.038 sd (Poisson GP) |
+
+The first four rows were run just before the Matern and `iso = FALSE` kernels were added to the batch engine for `gp()`. These rows do not use that engine; its checks are listed below. Two more large models (negative binomial with 30,000 rows, ordinal with 50,000) have no comparison, because Stan did not finish them in 50 minutes.
+
+### NVIDIA against AMD
+
+| Check | GPU | Result |
+|---|---|---|
+| Density and gradient of the 163 models against the same code on the CPU, double precision | MI50 | density within 5e-15, gradient within 9e-14, relative |
+| The same in the precision the package picks | MI50 | density within 1.3e-6, gradient within 6.1e-4 (largest: `b53_gp_exact_by_factor`) |
+| Posteriors of the 163 models | MI50 against RTX 3060 | 2,040 parameters: sd of z 1.03, 0.29% beyond 3 (0.27% expected) |
+
+### The fast engines
+
+| Check | GPU | Build | Result |
+|---|---|---|---|
+| Calibration of six `bernoulli()` models, 28,000 datasets | NVIDIA | fast engines | 120 z values: rms 0.98, 5.0% beyond 2, largest 2.7 |
+| Matern 3/2 and Matern 5/2 with `iso = FALSE`: calibration, 2,000 datasets each | MI50 | merged | all p above 0.3 |
+| The same two against the general engine | MI50 | merged | sd of z 1.05 and 1.06, predictions within 0.0012 |
+| Matern 3/2, Matern 5/2, exponential and squared exponential, three of them with `c = 1.5`, two with `iso = FALSE`, against the general engine | RTX 3060 | merged | z rms 0.96 to 1.06 (441 to 1,212 parameters); largest difference 0.026 sd; predictions within 0.011 |
+| Five `gp(x, y)` models, draws on the RTX 5060 Ti and the RTX 3060 | both | merged | identical |
+| Quick fit spoiled on purpose, six models | NVIDIA | fast engines | same posteriors (z rms 0.94 to 1.06), 1.2 to 3.7 times as many steps |
+| `bart_cuda()` against posteriors enumerated exactly | NVIDIA | fast engines | agree |
+| `bart_cuda()`, new against old engine, 12 settings | NVIDIA | fast engines | z rms 0.93 to 1.05 |
+
+The quick fit only chooses the coordinates in which NUTS moves. The row "Quick fit spoiled on purpose" shows that a bad one costs time and not accuracy. `gp(x, y, k = , c = )` in this engine leaves out products of basis functions below 0.3% of the amplitude (0.1% for Matern and exponential kernels and for `iso = FALSE`). All other models are exact.
+
+### The kernel of 0.1
+
+`engine = "legacy"` and `brm_cuda_draws()` run the kernel of 0.1.1. The scripts are in `inst/validation/kernel01`. On the RTX 3060:
+
+| Check | Result |
+|---|---|
+| Log density and gradient against the general engine: seven models (`bernoulli`, `binomial`, `poisson`, `gaussian`; smooths, group-level terms, a Matern GP) | density within 1e-8 up to a constant, gradient within 1e-9 |
+| `brmscuda_check_density()` against Stan: three of these models and one distributional model that 0.1 did not have | pass (relative error below 1e-8) |
+| Posterior of a logistic regression against the main engine | means within 0.1 sd, sds within 6% |
+| Two-arm trial of `demo("validate_trial")` against numerical integration | Pr(effect > 0) 0.9998 against 0.9999, response rates within 0.001 |
+| 34 two-arm trials against numerical integration (`two_arm_quadrature.R`) | pass; 33 of 34 go decisions agree, the other is within Monte Carlo error of the threshold |
+| Calibration of six models (linear, Poisson, binomial, random intercept, smooth, 2-D GP), 500 datasets each (`sbc_families.R`) | failed for one value: the 90% interval of the binomial intercept covered 84.8% (limit 85.6%) |
+| The same with other datasets: 10,000 for the binomial model, 3,000 for the other five (`SBC_SEED`, `SBC_NREP`) | pass: that interval covers 89.4% (standard error 0.3), all 23 parameters 88.9 to 90.5%. The GP had 571 divergent draws in 4.5 million |
+| Draws of a dataset fitted again, and as the first or last of a batch (`check_rng_invariance.R`) | identical |
+| `demo("oc_simulation")`, 1,000 trials per scenario | type I error 0.031 (exact 0.026), power 0.863 (exact 0.849), Monte Carlo errors 0.005 and 0.011 |
+
+On two MI50 cards:
+
+| Check | Result |
+|---|---|
+| Seven models against the main engine, in three precisions | 75 comparisons: z rms 0.92 (means, largest 2.27) and 0.95 (sds, largest 2.06) |
+| `two_arm_quadrature.R`, `check_rng_invariance.R`, `device_smoke.R` with two GPUs | pass |
+| `sbc_families.R`, 500 datasets each | failed for one value: the 90% interval of the binomial intercept covered 85.0% (limit 85.6%) |
+| The same with new seeds: 10,000 datasets for the binomial model, 3,000 for the other five | pass: that interval covers 89.6% (89.7% in double precision), the other models 89.3 to 91.1% |
+
+Both GPUs failed at the same value because the script simulates the same 500 datasets. The larger runs, with other datasets, show that this was chance. After these runs on the MI50, only the checks and messages for missing GPUs and compilers were changed.
+
+### Single precision
+
+Most models are sampled in single precision. The table gives the sd of the error of the log density at points around the posterior, for 5,000 rows. NUTS is affected from about 0.05 to 0.5.
+
+| Family | Data | Error |
+|---|---|---:|
+| `student` | `nu` up to 5e5 | 0.0009 |
+| `Gamma` | `shape` up to 5,000 | 0.0008 |
+| `Beta` | `phi` up to 500 / 5,000 | 0.0011 / 0.0075 |
+| `negbinomial` | mean about 400 | 0.0145 |
+| `binomial` | 5,000 / 500,000 trials | 0.0003 / 0.0028 |
+| `poisson`, `weibull`, `exponential` | | 0.0022 or less |
+
+The sampler measures this error in every fit. If it is large enough to matter, the fit is repeated in double precision.
+
+## Estimates
+
+| Check | GPU | Build | Result |
+|---|---|---|---|
+| Six models with a known posterior (`run_estimates.R exact`) | RTX 3060 | merged | 13 parameters: z at most 1.72 for means and 1.01 for sds |
+| Known truth, 5 models with 1,000 datasets each (`truth`) | RTX 3060 | merged | error / sd 0.94 to 1.05; coverage at its nominal rate except for one interval (below) |
+| The same with 4,000 new datasets each (`--seed 7000 --B 4000`) | RTX 3060 | merged | 19 parameters: 80% intervals cover 79.2 to 81.0% (standard error 0.6), 95% intervals 94.2 to 95.4% (0.3); error / sd 0.94 to 1.04 |
+| 22 real datasets against Stan (`real`) | RTX 3060 | merged | coefficients within 0.060 sd, predictions within 0.042 sd, `elpd_loo` within 0.6 |
+| `exact` | MI50 | merged | 13 parameters: z at most 2.21 for means and 0.87 for sds |
+| `truth` | MI50 | merged | 95% intervals cover 94.0 to 96.3% (standard error 0.7), 80% intervals 78.9 to 83.4% (1.3) |
+| `real` | MI50 | merged | 149 parameters: sd of z 0.94, largest 2.6 and 0.085 sd; predictions within 0.055 sd. The largest differences are in `mcycle`, where Stan itself had 56 divergent draws |
+| Exact `gp(x)`, posterior mean of the function against its closed form | RTX 3060 | merged | z rms 0.3 to 1.3, for amplitudes of 1 and 10,000 |
+
+With 1,000 datasets, the 80% interval of the logistic intercept covered 83.6% (standard error 1.3 points; 83.4% on the MI50, which used the same datasets). With 4,000 new datasets it covered 80.2%, so the first value was chance.
+
+## Use with `brms`
+
+| Check | GPU | Result |
+|---|---|---|
+| The same model written in different ways (formula, `bf()`, data types, priors, family as text, function or object, sampler arguments) | RTX 3060, MI50 | 113 forms give identical draws on each GPU. `binomial()` with one trial differs from `bernoulli()` by rounding (3e-5 or less). Two forms that order the parameters differently have the same posterior (z rms 0.4 and 0.6, RTX 3060) |
+| `brm(backend = "cuda")`, `update()`, `kfold()`, `reloo()`, `brm_multiple()`, `file`, switching to Stan | RTX 3060, MI50 | 34 of 34 on each |
+| About 70 `brms` and companion functions on each of seven fits (group effects, bernoulli, smooth, ordinal, multivariate, Poisson, distributional) | RTX 3060, MI50 | 485 calls work on each; the others fail in `brms` for Stan fits as well (`VarCorr()` without group effects, `predictive_interval()` for multivariate models) |
+
+## Errors these checks found
+
+- **Exact `gp()` with an amplitude above about 30**, early 0.2.0: wrong `zgp` and wrong predictions. Hyperparameters were right.
+- **Exact `gp()` predictions in a later development version**: the draws were converted with another jitter than the one used for prediction, which moved the predicted function by up to 0.7 sd at the later points. The comparison of two GPU engines could not see it, because it compared parameters. The closed form did, and is now a test.
+- **Single precision** for very precise data, development versions: chains got stuck. The densities were rewritten, and the automatic check added.
+- **Basis of the fast GP engine** for `k` of 25 to 32 with `c` of 1.1 or less, development versions: wrote beyond its array.
+
+## What was not checked
+
+- AMD cards other than the MI50, and ROCm versions other than 7.2.1.
+- NVIDIA cards other than the RTX 3060 and the RTX 5060 Ti.
+- `loo_moment_match()` and `bridge_sampler()` for exact GPs with an amplitude above 10. They use Stan's density, which cannot be computed there.

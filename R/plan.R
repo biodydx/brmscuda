@@ -115,7 +115,12 @@
   if (length(fp) == 2L * M) c(as.numeric(fp), numeric(M)) else as.numeric(fp)
 }
 
-.check_prior_descriptors <- function(fixed_priors, hyper_priors, M = length(fixed_priors) / 2) {
+# With `spec_ints`, only the priors that the model uses are checked: callers of
+# brmscuda_run_raw() may leave the others at zero.
+.check_prior_descriptors <- function(fixed_priors, hyper_priors, M = length(fixed_priors) / 2, spec_ints = NULL) {
+  n_sd <- if (is.null(spec_ints)) 6L else as.integer(spec_ints[2L])
+  gp <- is.null(spec_ints) || spec_ints[3L] > 0L
+  sigma <- is.null(spec_ints) || spec_ints[6L] > 0L
   probs <- character(0)
   fp <- as.numeric(fixed_priors); hp <- as.numeric(hyper_priors)
   if (!length(M) || !is.finite(M) || M < 0 || M > 700 || !length(fp) %in% c(2 * M, 3 * M))
@@ -133,8 +138,9 @@
                  "5" = b > 0, FALSE)
     if (!isTRUE(ok)) sprintf("%s prior (type %g, %g, %g) has invalid parameters", what, tp, a, b)
   }
-  for (g in seq_len(6L)) probs <- c(probs, trip(2L + (g - 1L) * 3L, paste0("SD ", g)))
-  probs <- c(probs, trip(20L, "sdgp"), trip(23L, "lscale"), trip(27L, "sigma"))
+  for (g in seq_len(n_sd)) probs <- c(probs, trip(2L + (g - 1L) * 3L, paste0("SD ", g)))
+  if (gp) probs <- c(probs, trip(20L, "sdgp"), trip(23L, "lscale"))
+  if (sigma) probs <- c(probs, trip(27L, "sigma"))
   probs
 }
 
@@ -180,7 +186,8 @@
 # Finiteness of the arrays sent to the kernel, located by dataset, row and column (all
 # routes, stacked, fast and slow, end here). Padding rows are zero, so they pass.
 .check_raw_finite <- function(X_row, Y, col_aux, g_in1, N_max, M, G = 0L, col_names = NULL,
-                              fixed_priors = NULL, hyper_priors = NULL, N_vec = NULL) {
+                              fixed_priors = NULL, hyper_priors = NULL, N_vec = NULL,
+                              spec_ints = NULL) {
   msgs <- character(0)
   cname <- function(j) if (!is.null(col_names) && length(col_names) >= j) col_names[j] else paste0("column ", j)
   where <- function(i, per_ds, per_row) {
@@ -216,7 +223,7 @@
     if (length(i)) msgs <- c(msgs, paste0("non-finite newdata design value at ", where(i[1L], G * M, M)))
   }
   if (!is.null(fixed_priors) || !is.null(hyper_priors)) {
-    msgs <- c(msgs, .check_prior_descriptors(fixed_priors %||% numeric(0), hyper_priors, M))
+    msgs <- c(msgs, .check_prior_descriptors(fixed_priors %||% numeric(0), hyper_priors, M, spec_ints))
   }
   if (length(msgs)) {
     stop(paste(msgs, collapse = "\n"),

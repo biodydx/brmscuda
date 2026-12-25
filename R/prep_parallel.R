@@ -41,7 +41,7 @@
 .par_slow_designs <- function(idx, data_list, newdata_list, args) {
   w <- .prep_workers(length(idx))
   if (w <= 1L) return(NULL)
-  cl <- tryCatch(parallel::makePSOCKcluster(w), error = function(e) NULL)
+  cl <- tryCatch(.batch_cluster(w), error = function(e) NULL)
   if (is.null(cl)) return(NULL)
   on.exit(parallel::stopCluster(cl), add = TRUE)
   verbose <- isTRUE(getOption("brmscuda.verbose", TRUE))
@@ -53,6 +53,12 @@
     newdata = if (isTRUE(args$has_nd)) newdata_list[ii] else vector("list", length(ii))
   ))
   res <- tryCatch({
+    # Set .libPaths() on workers using a baseenv() closure BEFORE sending any
+    # brmscuda namespace function, otherwise deserialising the namespace function
+    # loads whatever brmscuda sits in the default library first.
+    set_libs <- function(libs) { .libPaths(libs); NULL }
+    environment(set_libs) <- baseenv()
+    parallel::clusterCall(cl, set_libs, .libPaths())
     parallel::clusterCall(cl, .prep_worker_init, opts, args)
     out <- parallel::clusterApplyLB(cl, jobs, .prep_worker_job)
     unlist(out, recursive = FALSE)

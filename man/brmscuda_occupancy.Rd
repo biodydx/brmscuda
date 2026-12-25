@@ -18,6 +18,6 @@ A data frame with \code{variant}, \code{chains_per_sm}, \code{sm_count},
 \code{chains_on_gpu}.
 }
 \description{
-Asks the CUDA runtime how many chains of each kernel variant fit on one SM
+For the kernel of \code{engine = "legacy"}: asks the GPU how many chains of each variant fit on one SM
 of a device for a model with \code{M} design columns and \code{N_max} rows.
 }

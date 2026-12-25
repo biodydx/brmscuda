@@ -6,6 +6,8 @@ inst/cuda/*.so
 inst/cuda/*.o
 inst/cuda/*.exp
 inst/cuda/*.lib
+dev/logs/
+dev/tools/
 .lib
 tmp/
 tests/testthat/_problems/

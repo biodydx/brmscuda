@@ -2,19 +2,20 @@
 % Please edit documentation in R/brm_cuda.R
 \name{cuda_linpred}
 \alias{cuda_linpred}
-\title{Compute posterior linear predictor draws (\verb{S x N_new}) from a \code{brmscuda_fit}}
+\title{Compute posterior linear predictor draws (\verb{S x N_new})}
 \usage{
 cuda_linpred(object, newdata = NULL)
 }
 \arguments{
-\item{object}{A \code{brmscuda_fit} object returned by \code{\link[=brm_cuda_draws]{brm_cuda_draws()}}.}
+\item{object}{A fit returned by \code{\link[=brm_cuda]{brm_cuda()}}, in any of its return types.}
 
 \item{newdata}{Optional \code{data.frame} of new observations. Defaults to the
 training dataset.}
 }
 \value{
-Numeric matrix \verb{[S_draws x nrow(newdata)]} on the link scale.
+Numeric matrix \verb{[S_draws x nrow(newdata)]} on the link scale, as
+\code{\link[brms:posterior_linpred]{brms::posterior_linpred()}}.
 }
 \description{
-Compute posterior linear predictor draws (\verb{S x N_new}) from a \code{brmscuda_fit}
+Compute posterior linear predictor draws (\verb{S x N_new})
 }
