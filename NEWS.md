@@ -29,7 +29,10 @@ All functions of 0.1 are still there. `vignette("validation")` lists what was ch
   smooths, or with one `gp(x, y, k = , c = )`. It moves to coordinates in which the posterior is
   close to a standard normal, so NUTS needs 3 to 12 steps per draw instead of 7 to 110. The change
   of coordinates is exact. For `gp()`, products of basis functions below 0.3% of the amplitude are
-  left out (0.1% for Matern and exponential kernels).
+  left out (0.1% for Matern and exponential kernels, or 0.3% where more would not fit).
+  How large `k` can be depends on `c`: for a Matern 5/2 kernel with one length-scale on an NVIDIA
+  GPU up to 40, 48, 57 and 64 for `c` = 1.25, 1.5, 2 and 3. Larger ones use the general engine,
+  which is slower. The part of the engine for large `k` has not been run on AMD GPUs yet.
 * Other linear models sample in single precision, from sufficient statistics where possible. The
   sampler measures the rounding errors of every fit and repeats it in double precision if they are
   large enough to matter. `precision = "double"` always uses double precision.

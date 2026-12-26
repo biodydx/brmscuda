@@ -64,7 +64,7 @@ void fit_gp(const GpProblem& p, GpMap& out);
 
 // ---- the same with any kernel and one or two length-scales ----------------------
 struct HsgpProblem {
-  int N, K, R, P, LS;         // rows, sines per covariate, columns kept, products kept, length-scales
+  int N, K, R, P, BL, LS;     // rows, sines per covariate, columns kept, products kept, their blocks, length-scales
   const double *y, *U, *V;    // U[N][K], V[N][K]
   const double *f1, *f2;      // squared frequencies
   double pm, ps;              // prior of the intercept
@@ -74,18 +74,19 @@ struct HsgpProblem {
   std::function<double(int, double)> log_prior_ls;   // of log l_h
   double lo[2], hi[2];        // range of the tables in log l
   int nodes[2];               // nodes[1] = 1 with one length-scale
-  // The table: node (g1, g2) begins at out + (g1 nodes[1] + g2) stride. Entry (i, j) of
-  // L goes to at[i (i + 1) / 2 + j], r_e to at[P (P + 1) / 2 + 2 e] and t_e to the next
-  // one: value and slope per step, or value, slopes in log l_1 and log l_2, cross derivative.
+  // The table: node (g1, g2) begins at out + (g1 nodes[1] + g2) stride. The entries of L
+  // go to at[0], at[1], .. (block by block, lower triangles in rows), then r_e and t_e in turn: value and slope per step, or value, slopes in log l_1 and log l_2, cross derivative.
   float* out;
   size_t stride;
   const int* at;
+  const int* again;           // where the entries of L go a second time, or nullptr
 };
 struct HsgpMap {
   std::vector<double> Q1, Q2, B1, B2;   // reduced bases, [N][R], and the sines in them, [R][K]
   std::vector<int> pi, pj;              // the products
   std::vector<double> c1;               // [P]
   double m0 = 0, A = 1, delta = 0;
+  double left = 0;                      // part of the amplitude of the GP that is left out (4 blocks)
   std::vector<double> seg;              // maps of log sd and every log l
   bool ok = false;
   int rounds = 0;

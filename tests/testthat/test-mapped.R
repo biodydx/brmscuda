@@ -27,7 +27,10 @@ map_models <- function() {
                     p("lognormal(-0.7, 0.5)", class = "lscale", coef = "gpxz"))),
     scales = list(y ~ gp(x, z, k = 8, c = 1.5, cov = "matern52", iso = FALSE),
                   c(mu, p("student_t(3, 0, 2.5)", class = "sdgp"),
-                    p("lognormal(-0.7, 0.5)", class = "lscale", coef = c("gpxzx", "gpxzz")))))
+                    p("lognormal(-0.7, 0.5)", class = "lscale", coef = c("gpxzx", "gpxzz")))),
+    blocks = list(y ~ gp(x, z, k = 20, c = 1.5, cov = "matern52"),   # four blocks of products
+                  c(mu, p("student_t(3, 0, 2.5)", class = "sdgp"),
+                    p("lognormal(-0.7, 0.5)", class = "lscale", coef = "gpxz"))))
 }
 
 map_context <- function(m, data) brmscuda:::.map_context(m[[1L]], brms::bernoulli(), m[[2L]], data)
@@ -47,7 +50,7 @@ test_that("the mapped engine takes the models it can fit", {
   }
   expect_identical(lapply(map_models(), function(m) kind(m[[1L]], prior = m[[2L]])),
                    list(fixed = "dense", plate = "dense", two = "dense", tensor = "tensor", gp = "gp",
-                        matern = "hsgp", scales = "hsgp"))
+                        matern = "hsgp", scales = "hsgp", blocks = "hsgp"))
   expect_null(kind(y ~ x, stats::gaussian()))
   expect_null(kind(y ~ x, brms::bernoulli("probit")))
   expect_null(kind(y ~ x + (1 | g)))
@@ -55,7 +58,8 @@ test_that("the mapped engine takes the models it can fit", {
   expect_null(kind(y ~ s(x) + gp(z, k = 5, c = 1.5)))
   expect_identical(kind(y ~ gp(x, z, k = 5, c = 1.5, iso = FALSE)), "hsgp")
   expect_identical(kind(y ~ gp(x, z, k = 5, c = 1.5, cov = "exponential")), "hsgp")
-  expect_null(kind(y ~ gp(x, z, k = 40, c = 1.5, cov = "matern52")))   # too many products
+  expect_identical(kind(y ~ gp(x, z, k = 33, c = 1.5, cov = "matern52")), "hsgp")
+  expect_null(kind(y ~ gp(x, z, k = 60, c = 1.25, cov = "matern52")))   # too many products
 })
 
 test_that("every GP basis fits into its tiles and into shared memory", {
@@ -77,6 +81,10 @@ test_that("every GP basis fits into its tiles and into shared memory", {
     f <- seq_len(k) * pi / (2 * c)
     b <- brmscuda:::.map_gp_products(list(f, f), nu2)
     if (!is.null(b)) expect_true(b$products <= b$R^2 && b$R <= k && b$R %% b$J == 0L)
+    b <- brmscuda:::.map_gp_split(list(f, f), nu2)
+    if (!is.null(b)) {
+      expect_true(b$products <= b$R^2 && b$products %% 8L == 0L && b$R <= k && b$R %% 2L == 0L && b$RV >= b$R && b$RV %% b$J == 0L)
+    }
   }
 })
 
@@ -97,7 +105,7 @@ test_that("the mapped engine computes the design brms uses", {
 test_that("density and gradient of the mapped engine are those of the model", {
   skip_if_not(cuda_available(), "CUDA GPU or nvcc toolchain not available")
   d <- map_data(c(90, 61), seed = 2L)
-  for (m in map_models()[c("plate", "tensor", "gp", "matern", "scales")]) {
+  for (m in map_models()[c("plate", "tensor", "gp", "matern", "scales", "blocks")]) {
     cx <- map_context(m, d[[1L]])
     lib <- brmscuda:::.map_library(cx$plan, 3L, 90L, test = TRUE)
     P <- switch(cx$plan$kind, gp = sum(cx$plan$count) + 3L, hsgp = cx$plan$products + 2L + cx$plan$LS, cx$plan$D)   # sampled coordinates

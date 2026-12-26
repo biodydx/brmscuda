@@ -511,13 +511,15 @@ static void orthogonalise_rows(double* X, double* E, int m, int n, double floor)
 }
 
 // The covariate behind a row of sines sin(j theta): cos(theta) = u_2 / (2 u_1).
-static void covariate(const double* F, const double* f2, int N, int K, vector<double>& x) {
+// Centred at its mean, or at the centre of the box, where theta = pi / 2.
+static void covariate(const double* F, const double* f2, int N, int K, vector<double>& x, bool box = false) {
   double m = 0, s = 0;
   for (int n = 0; n < N; ++n) {
     const double u1 = F[(size_t)n * K], u2 = F[(size_t)n * K + 1], c = u1 != 0 ? u2 / (2 * u1) : 0;
     x[n] = std::acos(std::max(-1.0, std::min(1.0, c))) / std::sqrt(f2[0]);
     m += x[n] / N;
   }
+  if (box) m = 1.5707963267948966 / std::sqrt(f2[0]);
   for (double& v : x) { v -= m; s = std::max(s, std::fabs(v)); }
   for (double& v : x) v /= s > 0 ? s : 1;
 }
@@ -549,6 +551,35 @@ struct Axis {   // the sines of one covariate, reduced to R columns
       const double e = E[a * np + o[r]];
       for (int n = 0; n < N; ++n) Q[(size_t)n * R + r] += Pm[(size_t)n * np + a] * e;
       axpy(e, &C[a * K], &B[r * K], K);
+    }
+  }
+  // The same with R / 2 even functions of x, the distance from the centre of the box, and
+  // then R / 2 odd ones. The sines are even and odd in turn, so each uses its own half.
+  void reduce_split(const double* x, const double* w, const double* shape) {
+    const int H = R / 2, np = std::max(16, H + 4);
+    vector<double> Pm((size_t)N * np), C(np * K), E(np * np), size(np), u(N), v(N), X;
+    for (int n = 0; n < N; ++n) u[n] = x[n] * x[n];
+    Q.assign((size_t)N * R, 0);
+    B.assign(R * K, 0);
+    for (int odd = 0; odd < 2; ++odd) {
+      for (int n = 0; n < N; ++n) v[n] = odd ? w[n] * u[n] : w[n];
+      orthonormal_polynomials(u.data(), v.data(), N, np, Pm.data());
+      if (odd) for (int n = 0; n < N; ++n) for (int a = 0; a < np; ++a) Pm[(size_t)n * np + a] *= x[n];
+      std::fill(C.begin(), C.end(), 0); std::fill(E.begin(), E.end(), 0);
+      for (int n = 0; n < N; ++n) for (int a = 0; a < np; ++a) axpy(w[n] * Pm[(size_t)n * np + a], F + (size_t)n * K, &C[a * K], K);
+      double total = 0;
+      for (int a = 0; a < np; ++a) for (int j = 1 - odd; j < K; j += 2) C[a * K + j] = 0;
+      X = C;
+      for (int a = 0; a < np; ++a) { E[a * np + a] = 1; for (int j = 0; j < K; ++j) { double& y = X[a * K + j]; y *= shape[j]; total += y * y; } }
+      orthogonalise_rows(X.data(), E.data(), np, K, 1e-30 * total);
+      vector<int> o(np);
+      for (int a = 0; a < np; ++a) { o[a] = a; size[a] = dot(&X[a * K], &X[a * K], K); }
+      std::stable_sort(o.begin(), o.end(), [&](int a, int b) { return size[a] > size[b]; });
+      for (int r = 0; r < H; ++r) for (int a = 0; a < np; ++a) {
+        const double e = E[a * np + o[r]];
+        for (int n = 0; n < N; ++n) Q[(size_t)n * R + odd * H + r] += Pm[(size_t)n * np + a] * e;
+        axpy(e, &C[a * K], &B[(odd * H + r) * K], K);
+      }
     }
   }
   // On a grid of log l: principal axes E[g][a][i] of B S(l), their sizes D[g][i]
@@ -848,7 +879,7 @@ namespace {
 struct HsgpFit {
   const HsgpProblem& q;
   HsgpMap& o;
-  const int N, K, R, P, G;
+  const int N, K, R, P, BL, PB, G;
   vector<double> x1, x2, eta, W, w, phi;     // covariates, linear predictor, weights, products [N][P]
   vector<double> pp1, pp2;                   // products of the rows of B1 and of B2, [R (R + 1) / 2][K]
   vector<double> H, h, r;                    // curvature and score of T, the intercept integrated out; sum W phi
@@ -856,13 +887,14 @@ struct HsgpFit {
   Axis a1, a2;
   vector<vector<double>> chol;               // L at the nodes that have been needed
   vector<double> M, X, t, prof;              // L' H L, L' r; log marginals [G][NG]
+  vector<int> act;                           // coordinates the data say something about
 
-  HsgpFit(const HsgpProblem& q_, HsgpMap& o_) : q(q_), o(o_), N(q_.N), K(q_.K), R(q_.R), P(q_.P), G(q_.nodes[0] * q_.nodes[1]),
+  HsgpFit(const HsgpProblem& q_, HsgpMap& o_) : q(q_), o(o_), N(q_.N), K(q_.K), R(q_.R), P(q_.P), BL(q_.BL), PB(q_.P / q_.BL), G(q_.nodes[0] * q_.nodes[1]),
       x1(q_.N), x2(q_.N), eta(q_.N, start_eta(q_.y, q_.N)), W(q_.N), w(q_.N), phi((size_t)q_.N * q_.P), H((size_t)P * P), h(P), r(P),
       M((size_t)P * P), X((size_t)P * P), t(P) {
     p0 = q.ps > 0 ? 1 / (q.ps * q.ps) : 1e-4;
-    covariate(q.U, q.f1, N, K, x1);
-    covariate(q.V, q.f2, N, K, x2);
+    covariate(q.U, q.f1, N, K, x1, BL == 4);
+    covariate(q.V, q.f2, N, K, x2, BL == 4);
     a1.N = a2.N = N; a1.K = a2.K = K; a1.R = a2.R = R; a1.F = q.U; a2.F = q.V; a1.f2 = q.f1; a2.f2 = q.f2;
   }
   static int tri(int a, int b) { return a >= b ? a * (a + 1) / 2 + b : b * (b + 1) / 2 + a; }
@@ -905,8 +937,8 @@ struct HsgpFit {
     spectrum(std::log(0.1), std::log(0.1), s.data());
     for (int l = 0; l < K; ++l) for (int k = 0; k < K; ++k) { s1[k] += s[l * K + k]; s2[l] += s[l * K + k]; }
     for (int k = 0; k < K; ++k) { s1[k] = std::sqrt(s1[k]); s2[k] = std::sqrt(s2[k]); }
-    a1.reduce(x1.data(), w.data(), s1.data());
-    a2.reduce(x2.data(), w.data(), s2.data());
+    if (BL == 4) { a1.reduce_split(x1.data(), w.data(), s1.data()); a2.reduce_split(x2.data(), w.data(), s2.data()); }
+    else { a1.reduce(x1.data(), w.data(), s1.data()); a2.reduce(x2.data(), w.data(), s2.data()); }
     auto products = [&](const vector<double>& B, vector<double>& pp) {
       pp.resize((size_t)R * (R + 1) / 2 * K);
       for (int a = 0; a < R; ++a) for (int b = 0; b <= a; ++b) for (int k = 0; k < K; ++k) pp[tri(a, b) * K + k] = B[a * K + k] * B[b * K + k];
@@ -917,7 +949,21 @@ struct HsgpFit {
       va[a * R + b] += pp2[tri(b, b) * K + l] * dot(&pp1[tri(a, a) * K], &s[l * K], K);
     vector<int> order(R * R);
     for (int i = 0; i < R * R; ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return va[a] > va[b]; });
+    // block of a product: whether its functions of covariate 1 and of covariate 2 are odd
+    auto block = [&](int i) { return BL == 1 ? 0 : i / R / (R / 2) + 2 * (i % R / (R / 2)); };
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return block(a) != block(b) ? block(a) < block(b) : va[a] > va[b]; });
+    for (int b = 1; b < BL; ++b) for (int e = 0; e < PB; ++e) order[b * PB + e] = order[b * (R * R / 4) + e];
+    if (BL == 4) {
+      double all = 0, kept = 0;
+      std::fill(s1.begin(), s1.end(), 0); std::fill(s2.begin(), s2.end(), 0);
+      for (int n = 0; n < N; ++n) for (int k = 0; k < K; ++k) {
+        const double u = q.U[(size_t)n * K + k], v = q.V[(size_t)n * K + k];
+        s1[k] += w[n] * u * u; s2[k] += w[n] * v * v;
+      }
+      for (int l = 0; l < K; ++l) all += s2[l] * dot(s1.data(), &s[l * K], K);
+      for (int e = 0; e < P; ++e) kept += va[order[e]];
+      o.left = std::sqrt(std::max(0.0, 1 - kept / all));
+    }
     o.pi.resize(P); o.pj.resize(P);
     double size = 0;
     for (int e = 0; e < P; ++e) {
@@ -944,7 +990,7 @@ struct HsgpFit {
     for (int i = 0; i < P; ++i) for (int j = 0; j < i; ++j) H[(size_t)j * P + i] = H[(size_t)i * P + j];
     axpy(-rb / (kap + p0), h.data(), r.data(), P);
   }
-  const double* factor(int g) {   // L at a node; nullptr if it cannot be computed
+  const double* factor(int g) {   // the blocks of L at a node, [PB][PB] each; nullptr if it cannot be computed
     vector<double>& L = chol[g];
     if (L.empty()) {
       double l1, l2;
@@ -952,12 +998,16 @@ struct HsgpFit {
       vector<double> s(K * K), m((size_t)R * (R + 1) / 2 * K);
       spectrum(l1, l2, s.data());
       for (int a = 0; a < R * (R + 1) / 2; ++a) for (int l = 0; l < K; ++l) m[a * K + l] = dot(&pp1[a * K], &s[l * K], K);
-      L.assign((size_t)P * P, 0);
-      for (int e = 0; e < P; ++e) {
-        for (int f = 0; f <= e; ++f) L[(size_t)e * P + f] = dot(&m[tri(o.pi[e], o.pi[f]) * K], &pp2[tri(o.pj[e], o.pj[f]) * K], K);
-        L[(size_t)e * P + e] += o.delta * o.delta;
+      L.assign((size_t)P * PB, 0);
+      for (int b = 0; b < BL; ++b) {
+        double* Lb = &L[(size_t)b * PB * PB];
+        const int *i = &o.pi[b * PB], *j = &o.pj[b * PB];
+        for (int e = 0; e < PB; ++e) {
+          for (int f = 0; f <= e; ++f) Lb[(size_t)e * PB + f] = dot(&m[tri(i[e], i[f]) * K], &pp2[tri(j[e], j[f]) * K], K);
+          Lb[(size_t)e * PB + e] += o.delta * o.delta;
+        }
+        if (!cholesky(Lb, PB)) { L.clear(); return nullptr; }
       }
-      if (!cholesky(L.data(), P)) { L.clear(); return nullptr; }
     }
     return L.data();
   }
@@ -965,16 +1015,21 @@ struct HsgpFit {
     const double* L = factor(g);
     if (!L) return false;
     std::fill(X.begin(), X.end(), 0); std::fill(M.begin(), M.end(), 0); std::fill(t.begin(), t.end(), 0);
-    for (int i = 0; i < P; ++i) for (int m = 0; m < P; ++m) axpy(H[(size_t)i * P + m], L + (size_t)m * P, &X[(size_t)i * P], m + 1);
-    for (int m = 0; m < P; ++m) for (int i = 0; i <= m; ++i) axpy(L[(size_t)m * P + i], &X[(size_t)m * P], &M[(size_t)i * P], i + 1);
+    for (int i = 0; i < P; ++i) for (int m = 0; m < P; ++m) axpy(H[(size_t)i * P + m], L + (size_t)m * PB, &X[(size_t)i * P + m / PB * PB], m % PB + 1);
+    for (int m = 0; m < P; ++m) for (int i = m / PB * PB; i <= m; ++i) axpy(L[(size_t)m * PB + i % PB], &X[(size_t)m * P], &M[(size_t)i * P], i + 1);
     for (int i = 0; i < P; ++i) for (int j = 0; j < i; ++j) M[(size_t)j * P + i] = M[(size_t)i * P + j];
-    for (int i = 0; i < P; ++i) axpy(r[i], L + (size_t)i * P, t.data(), i + 1);
+    for (int i = 0; i < P; ++i) axpy(r[i], L + (size_t)i * PB, &t[i / PB * PB], i % PB + 1);
+    act.clear();
+    const double a2 = std::exp(2 * (2.5 + log_amplitude(g)));   // for sd = 12
+    for (int i = 0; i < P; ++i) if (BL == 1 || a2 * M[(size_t)i * P + i] > 1e-4) act.push_back(i);
     return true;
   }
   // log p(y | sd, l) + priors at node g for all sd of the grid, after project(g)
   void marginal(int g, double* f) {
-    vector<double> A(M), u(t), d(P), e(P);
-    tridiagonal(A.data(), u.data(), P, d.data(), e.data());
+    const int n = std::max(1, (int)act.size());
+    vector<double> A((size_t)n * n, 0), u(n, 0), d(n), e(n);
+    active(A.data(), u.data());
+    tridiagonal(A.data(), u.data(), n, d.data(), e.data());
     double l1, l2;
     scales(g, l1, l2);
     const double la = log_amplitude(g), lp = q.log_prior_ls(0, l1) + (q.LS == 2 ? q.log_prior_ls(1, l2) : 0);
@@ -983,7 +1038,7 @@ struct HsgpFit {
       double v = 1 + a2 * d[0], x = u[0], quad = x * x / v;
       LogDet det;
       det.add(v);
-      for (int i = 1; i < P; ++i) {
+      for (int i = 1; i < n; ++i) {
         const double c = a2 * e[i - 1] / v;
         v = 1 + a2 * d[i] - c * a2 * e[i - 1];
         x = u[i] - c * x;
@@ -993,33 +1048,56 @@ struct HsgpFit {
       f[k] = 0.5 * a2 * quad + det.get() + q.log_prior_sd(grid_at(k)) + lp;
     }
   }
+  void active(double* A, double* u) const {   // the parts of M and t for the coordinates in act
+    const int n = (int)act.size();
+    for (int i = 0; i < n; ++i) { u[i] = t[act[i]]; for (int j = 0; j < n; ++j) A[(size_t)i * n + j] = M[(size_t)act[i] * P + act[j]]; }
+  }
   bool mode(double a, vector<double>& z) const {   // of x / a, after project()
-    vector<double> A(M);
+    const int n = (int)act.size();
+    vector<double> A((size_t)n * n), u(n);
+    active(A.data(), u.data());
     for (double& v : A) v *= a * a;
-    for (int i = 0; i < P; ++i) A[(size_t)i * P + i] += 1;
-    if (!cholesky(A.data(), P)) return false;
+    for (int i = 0; i < n; ++i) A[(size_t)i * n + i] += 1;
+    if (!cholesky(A.data(), n)) return false;
+    cholesky_solve(A.data(), n, u.data());
     z = t;
-    cholesky_solve(A.data(), P, z.data());
+    for (int i = 0; i < n; ++i) z[act[i]] = u[i];
     return true;
   }
 
-  // Scales with the largest marginal among every second node, then the linear predictor
-  // at the mode for these scales.
+  // Scales with the largest marginal among every second node (4 blocks: every fourth one,
+  // later upwards from the last), then the linear predictor at the mode for these scales.
   bool round(double& de, int& best) {
     vector<double> f(NG), z, T(P, 0), e2(N);
     double top = -INFINITY;
     int node = 0, k = 0;
-    for (int i = 0; i < q.nodes[0]; i += 2) for (int j = 0; j < q.nodes[1]; j += 2) {
+    vector<char> seen(G, 0);
+    auto look = [&](int i, int j) {
+      if (i < 0 || j < 0 || i >= q.nodes[0] || j >= q.nodes[1]) return true;
       const int g = i * q.nodes[1] + j;
+      if (seen[g]) return true;
+      seen[g] = 1;
       if (!project(g)) return false;
       marginal(g, f.data());
       for (int m = 0; m < NG; ++m) if (f[m] > top) { top = f[m]; node = g; k = m; }
+      return true;
+    };
+    if (BL == 1 || best < 0) {
+      const int step = BL == 1 ? 2 : 4;
+      for (int i = 0; i < q.nodes[0]; i += step) for (int j = 0; j < q.nodes[1]; j += step) if (!look(i, j)) return false;
+    } else {
+      if (!look(best / NG / q.nodes[1], best / NG % q.nodes[1])) return false;
+      for (int from = -1; from != node;) {
+        from = node;
+        const int i = from / q.nodes[1], j = from % q.nodes[1];
+        if (!look(i - 2, j) || !look(i + 2, j) || !look(i, j - 2) || !look(i, j + 2)) return false;
+      }
     }
     best = node * NG + k;
     const double a = std::exp(grid_at(k) + log_amplitude(node));
     if (!std::isfinite(top) || !project(node) || !mode(a, z)) return false;
     const double* L = factor(node);
-    for (int i = 0; i < P; ++i) T[i] = a * a * dot(L + (size_t)i * P, z.data(), i + 1);
+    for (int i = 0; i < P; ++i) T[i] = a * a * dot(L + (size_t)i * PB, &z[i / PB * PB], i % PB + 1);
     const double b = q.pm + (rb - dot(h.data(), T.data(), P)) / (kap + p0);
     de = 0;
     for (int n = 0; n < N; ++n) { e2[n] = b + dot(&phi[(size_t)n * P], T.data(), P); de = std::max(de, std::fabs(e2[n] - eta[n])); }
@@ -1030,7 +1108,7 @@ struct HsgpFit {
   }
 
   bool tables() {
-    const int E = P * (P + 1) / 2, ne = E + 2 * P, n1 = q.nodes[0], n2 = q.nodes[1], NC = q.LS == 2 ? 4 : 2;
+    const int E = P * (PB + 1) / 2, ne = E + 2 * P, n1 = q.nodes[0], n2 = q.nodes[1], NC = q.LS == 2 ? 4 : 2;
     vector<double> v((size_t)G * ne), s1(v.size()), s2, s12, z;
     prof.assign((size_t)G * NG, 0);
     for (int g = 0; g < G; ++g) {
@@ -1038,7 +1116,7 @@ struct HsgpFit {
       double *f = &prof[(size_t)g * NG], *x = &v[(size_t)g * ne], sum = 0, mean = 0;
       marginal(g, f);
       const double* L = factor(g);
-      for (int i = 0, e = 0; i < P; ++i) for (int j = 0; j <= i; ++j) x[e++] = L[(size_t)i * P + j];
+      for (int i = 0, e = 0; i < P; ++i) for (int j = 0; j <= i % PB; ++j) x[e++] = L[(size_t)i * PB + j];
       // scores for which the model of independent coordinates has the mode of the
       // Laplace approximation at the mean of log sd for these length-scales
       const double top = *std::max_element(f, f + NG);
@@ -1064,6 +1142,7 @@ struct HsgpFit {
       to[0] = (float)v[m]; to[1] = (float)s1[m];
       if (NC == 4) { to[2] = (float)s2[m]; to[3] = (float)s12[m]; }
       for (int c = 0; c < NC; ++c) finite = finite && std::isfinite(to[c]);
+      if (q.again && e < E) std::copy(to, to + NC, q.out + g * q.stride + q.again[e]);
     }
     const double top = *std::max_element(prof.begin(), prof.end());
     vector<double> ms(NG, 0), sg(NG), ml[2];
@@ -1088,7 +1167,7 @@ struct HsgpFit {
     int last = -1;
     for (int it = 0; it < 10; ++it) {
       double de;
-      int best;
+      int best = last;
       const vector<double> keep(eta);
       weights();
       if (it == 0 || it == 2) basis();

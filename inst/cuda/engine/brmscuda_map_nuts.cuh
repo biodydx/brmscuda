@@ -93,6 +93,17 @@ template <class Data> struct ChainState {
   int leapfrogs, depth, divergent;
 };
 
+// For models whose gradient is so long that copies of it at every place of use would not
+// fit into the instruction cache (M::CALL).
+template <class M>
+__device__ __noinline__ float gradient_call(const typename M::Data& d, const float* q, float* g, typename M::Shared& S, int lane, float* lj) {
+  float h[(M::D + WARP - 1) / WARP], l;
+  const float lp = M::logp_grad(d, q, h, S, lane, l);
+  MAP_UNROLL for (int k = 0; k < (M::D + WARP - 1) / WARP; ++k) g[k] = h[k];
+  *lj = l;
+  return lp;
+}
+
 template <class M, int CHAINS>
 MAP_FI void run_chain(const Settings& c, const typename M::Data& data, int cid, int chain,
                       uint64_t seed, float* work, const Output& out) {
@@ -131,7 +142,15 @@ MAP_FI void run_chain(const Settings& c, const typename M::Data& data, int cid, 
   auto gradient = [&]() -> float {   // at hq, into g
     if (PARK) { EACH(k) hp[lane + WARP * k] = p[k]; }
     __syncwarp();
-    const float l = M::logp_grad(C.data, hq, g, sh, lane, lj);
+    float l;
+    if (M::CALL) {
+      float h[K], j;
+      l = gradient_call<M>(C.data, hq, h, sh, lane, &j);
+      EACH(k) g[k] = h[k];
+      lj = j;
+    } else {
+      l = M::logp_grad(C.data, hq, g, sh, lane, lj);
+    }
     __syncwarp();
     if (PARK) { EACH(k) { p[k] = hp[lane + WARP * k]; var[k] = hv[lane + WARP * k]; } }
     return l;

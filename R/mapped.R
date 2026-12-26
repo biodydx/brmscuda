@@ -55,13 +55,14 @@
     if (length(fr[[2L]]) != k || k * k != g$NBgp || k < 3L || k > 64L) return(NULL)
     simple <- g$cov_code == 0L && g$Dls == 1L
     nu2 <- c(0L, 3L, 5L, 1L)[g$cov_code + 1L]
-    basis <- if (simple) .map_gp_basis(fr) else .map_gp_products(fr, nu2)
-    if (is.null(basis)) return(NULL)
-    plan <- c(plan, basis, list(
+    plan <- c(plan, list(
       kind = if (simple) "gp" else "hsgp", K = k, scales = pr, const = const(c(fixed, pr), k * k),
       out = c(OUT_B = out_fixed, OUT_SD = off("sdgp_1"), OUT_LS = off("lscale_1"), OUT_Z = off("zgp_1"))))
     nodes <- function(range, step) as.integer(ceiling(diff(range) / step - 1e-6)) + 1L
     if (simple) {
+      basis <- .map_gp_basis(fr)
+      if (is.null(basis)) return(NULL)
+      plan <- c(plan, basis)
       plan$range <- .map_log_range(pr[[2L]], fr)
       plan$nodes <- nodes(plan$range, 0.0625)
       return(plan)
@@ -72,8 +73,21 @@
     plan$log_c0 <- 0.5 * log(.brmscuda_spd_base(g$cov_code, 2L))
     plan$range <- if (plan$LS == 1L) list(.map_log_range(pr[[2L]], fr)) else Map(.map_log_range, pr[-1L], fr, 1e-7)
     plan$nodes <- pmax(8L, vapply(plan$range, nodes, 1L, if (plan$LS == 1L) 0.125 else 0.3))
-    if (.map_output_bytes(plan) > .map_max_bytes() || .map_block_bytes(plan, 1L) > .map_max_bytes()) return(NULL)
-    return(plan)
+    # one block of products if it fits, or else four smaller ones
+    basis <- .map_gp_products(fr, nu2)
+    if (!is.null(basis)) {
+      one <- c(plan, basis)
+      if (.map_output_bytes(one) <= .map_max_bytes() && .map_block_bytes(one, 1L) <= .map_max_bytes()) return(one)
+    }
+    for (tol in c(1e-3, 3e-3)) {
+      basis <- .map_gp_split(fr, nu2, tol)
+      if (is.null(basis)) next
+      four <- c(plan, basis)
+      aux <- 4L * .map_aux_floats(four)   # the only part whose size is known at the launch
+      if (.map_output_bytes(four) <= .map_total_bytes() && .map_block_bytes(four, 1L) <= .map_total_bytes() &&
+          .map_block_bytes(four, 1L) - aux <= .map_max_bytes() && .map_table_bytes(four) <= 32e6) return(four)
+    }
+    return(NULL)
   }
 
   # one scale per penalised block
@@ -172,6 +186,51 @@
   NULL
 }
 
+# The same in four blocks, for more products than one block can have. The sines are even
+# or odd about the centre of the box, where brms puts the mean of a covariate, and the
+# amplitudes of products of different parity are independent a priori: with R / 2 even
+# and R / 2 odd columns per covariate the covariance of the products is block diagonal.
+# Every block gets the same even number of products. RV: columns of the second covariate
+# with the empty ones that make them divisible by the tiles.
+.map_gp_split <- function(freq, nu2, tol = 1e-3) {
+  k <- length(freq[[1L]])
+  q <- outer(freq[[1L]]^2, freq[[2L]]^2, `+`) * 0.01
+  s <- if (nu2 == 0L) exp(-(q - q[1L]) / 2) else ((nu2 + q) / (nu2 + q[1L]))^(-1 - nu2 / 2)
+  x <- seq(-0.5, 0.5, length.out = 101L)
+  odd <- seq_len(k) %% 2L == 0L
+  X <- lapply(freq, function(f) sin(outer(x + pi / (2 * f[1L]), f)))
+  size <- lapply(1:2, function(j) {   # squares of the sines in the even and in the odd axes
+    w <- sqrt(if (j == 1L) rowSums(s) else colSums(s))
+    lapply(list(!odd, odd), function(i) {
+      A <- X[[j]][, i, drop = FALSE]
+      out <- matrix(0, min(12L, sum(i)), k)
+      out[, i] <- crossprod(svd(A * rep(w[i], each = length(x)), nv = 0L)$u[, seq_len(nrow(out)), drop = FALSE], A)^2
+      out
+    })
+  })
+  va <- lapply(1:4, function(b) size[[1L]][[(b - 1L) %% 2L + 1L]] %*% s %*% t(size[[2L]][[(b - 1L) %/% 2L + 1L]]))
+  all <- sum(outer(colSums(X[[1L]]^2), colSums(X[[2L]]^2)) * s)
+  o <- sort(unlist(va), decreasing = TRUE)
+  P <- which(all - cumsum(o) <= tol^2 * all)[1L]
+  if (is.na(P)) return(NULL)
+  keep <- lapply(va, function(v) which(v >= o[P], arr.ind = TRUE))
+  PB <- (max(vapply(keep, nrow, 1L)) + 1L) %/% 2L * 2L
+  R <- 2L * max(unlist(keep), ceiling(sqrt(PB)), 2)
+  while (R <= min(24L, k)) {
+    for (J in c(1L, 2L, 4L, 8L, 16L)) {   # as .map_tiles(), with empty columns
+      RV <- (R + J - 1L) %/% J * J
+      if (R * RV / J > 64) next
+      cost <- RV * if (R * RV / J > 40) 1.3 else 1
+      if (!exists("best", inherits = FALSE) || cost < best$cost) best <- list(cost = cost, J = J, RV = as.integer(RV))
+    }
+    if (exists("best", inherits = FALSE)) {
+      return(list(R = as.integer(R), products = 4L * PB, blocks = 4L, RV = best$RV, J = best$J))
+    }
+    R <- R + 2
+  }
+  NULL
+}
+
 # Range of log l for the tables of a GP. Outside, the tables are constant: the prior
 # has no mass there (p), or the spectral density is flat over the frequencies in
 # use (short l), or the GP is zero (long l).
@@ -230,11 +289,30 @@
 # Largest shared memory of a block: 48 KB, or 64 KB on AMD.
 .map_max_bytes <- function() if (.brmscuda_backend() == "hip") 65536L else 48000L
 
-# Shared memory output() of a "hsgp" model needs, in bytes.
+# The same with arrays whose size is known only at the launch.
+.map_total_bytes <- function() if (.brmscuda_backend() == "hip") 64000L else 90000L
+
+# Constants of a dataset for a "hsgp" model in shared memory, see AUX.
+.map_aux_floats <- function(plan) 8L + 2L * ((plan$products + 3L) %/% 4L * 4L) + (1L + plan$LS) * 384L
+
+# Tables of a dataset for a "hsgp" model with four blocks, see NODE.
+.map_table_bytes <- function(plan) {
+  B <- plan$products %/% 4L
+  4 * prod(plan$nodes) * (if (plan$LS == 2L) 4 else 2) * (4 * B * (B + 1) + 8 * B)
+}
+
+# Shared memory output() of a "hsgp" model needs, in bytes; see WORK.
 .map_output_bytes <- function(plan) {
   P <- plan$products
   R <- plan$R
   K <- plan$K
+  if (!is.null(plan$blocks)) {
+    B <- P %/% 4L
+    h <- (K + 1L) %/% 2L
+    A <- B * (B + 1L) %/% 2L
+    M <- max(R %/% 2L * (R %/% 2L + 1L) %/% 2L * h, R * K)
+    return(8 * (A + M + P + 2L * R * h + R^2 + K^2) + 4 * (2L * plan$RV * (R + 3L) %/% 4L * 4L + 2L * P + 4L + P + 68L) + 256)
+  }
   L <- (P + 1L) %/% 2L * (P + P %% 2L + 1L)
   doubles <- P * (P + 1L) %/% 2L + R * (R + 1L) %/% 2L * K + 3L * R * K + R^2 + P
   8 * doubles + 4 * (L + 2 * K^2 + 2 * R * (R + 3L) + 2 * P + 2 * (P + 68L)) + 256
@@ -254,8 +332,9 @@
     per_block * chain(L + 3L, 11L * plan$R * ld + 4L) + 4L + up(L, 4L) + plan$R * ld + 768L
   } else if (plan$kind == "hsgp") {
     N <- up(plan$products, 2L)
-    per_block * chain(plan$products + 2L + plan$LS, N %/% 2L * (N + 1L) + 2L * plan$R * up(plan$R, 4L) + 2L * N + 4L) +
-      8L + 2L * up(plan$products, 4L) + (1L + plan$LS) * 384L
+    L <- if (is.null(plan$blocks)) N %/% 2L * (N + 1L) else 1L
+    per_block * chain(plan$products + 2L + plan$LS, L + 2L * (plan$RV %||% plan$R) * up(plan$R, 4L) + 2L * N + 4L) +
+      .map_aux_floats(plan)
   } else {
     nt <- .map_row(plan)$nt
     E <- plan$P + plan$M
@@ -268,7 +347,8 @@
 # Floats per row of the design, and the length of T: the numbers of struct Shape.
 .map_row <- function(plan) {
   up4 <- function(n) (n + 3L) %/% 4L * 4L
-  k <- switch(plan$kind, dense = c(plan$M + plan$P - 1L, 0L, 1L), tensor = c(plan$K1, plan$K2, plan$J), gp = , hsgp = c(plan$R, plan$R, plan$J))
+  k <- switch(plan$kind, dense = c(plan$M + plan$P - 1L, 0L, 1L), tensor = c(plan$K1, plan$K2, plan$J),
+              gp = , hsgp = c(plan$R, plan$RV %||% plan$R, plan$J))
   jt <- (k[2L] + k[3L] - 1L) %/% k[3L]
   tile <- if (jt %% 4L == 3L && k[3L] > 1L) jt + 1L else jt
   list(floats = up4(k[1L] + 1L) + up4(k[3L] * tile), groups = .map_warp() %/% k[3L], nt = k[1L] * max(1L, k[3L] * jt))
@@ -292,7 +372,7 @@
   list(chains = per_block, blocks = blocks, shared = shared, rows = switch(plan$kind,
     dense = if (plan$M + plan$P <= 33L) 2L else 1L,
     tensor = if (shared) 2L else 3L,
-    gp = , hsgp = if (shared && plan$R <= 8L) 2L else 1L))
+    gp = , hsgp = if (!is.null(plan$blocks)) 3L else if (shared && plan$R <= 8L) 2L else 1L))
 }
 
 # The same for AMD, measured on an MI50. A compute unit runs only four of these large
@@ -328,7 +408,7 @@
       sprintf("  static constexpr double LO = %s, HI = %s;", .map_num(plan$range[1L]), .map_num(plan$range[2L])),
       one("prior_sd", plan$scales[[1L]]), one("prior_ls", plan$scales[[2L]])),
     hsgp = c(
-      ints(R = plan$R, KB = plan$K, J = plan$J, V_COLS = plan$R, P = plan$products, LS = plan$LS, NU2 = plan$nu2,
+      ints(R = plan$R, KB = plan$K, J = plan$J, V_COLS = plan$R, RV = plan$RV %||% plan$R, P = plan$products, BL = plan$blocks %||% 1L, LS = plan$LS, NU2 = plan$nu2,
            NODES1 = plan$nodes[1L], NODES2 = c(plan$nodes, 1L)[2L], plan$out),
       sprintf("  static constexpr double LO%d = %s, HI%d = %s;", 1:2, .map_num(vapply(plan$range[c(1L, plan$LS)], `[`, 0, 1L)),
               1:2, .map_num(vapply(plan$range[c(1L, plan$LS)], `[`, 0, 2L))),

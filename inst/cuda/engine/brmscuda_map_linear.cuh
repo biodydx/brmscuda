@@ -149,6 +149,8 @@ template <class L_> struct LinearModel {
   static constexpr int P = L::P, M = L::M, Q = L::Q, E = P + M, D = E + Q;
   static constexpr int KD = (D + WARP - 1) / WARP, KE = (E + WARP - 1) / WARP, REC = (2 + P + 3) / 4 * 4;
   static constexpr int AUX_V = L::HEAD + E * REC + Q * MAP_SEG * 4, AUX = (AUX_V + L::NV + 3) / 4 * 4, TAB = 0;   // aligned for wide loads
+  static constexpr bool CALL = false;   // see gradient_call()
+  static constexpr int WORK = 0;   // bytes of shared memory output() needs besides Shared
   static constexpr int NATURAL = C::D, W1 = L::W1, W2 = L::W2;
 
   struct Data { int n; const float *F, *aux, *tab; };
@@ -261,7 +263,7 @@ template <class L_> struct LinearModel {
 
   // Natural (unconstrained) parameters and weights of the design, where asked for.
   // o[NATURAL] is what lp__ lacks: the density of parameters that are not sampled.
-  static MAP_FI void output(const Data& d, const float* q, Shared& S, int lane, uint64_t, uint32_t, float* o, float* w) {
+  static MAP_FI void output(const Data& d, const float* q, Shared& S, int lane, uint64_t, uint32_t, float* o, float* w, double*) {
     float lp = 0.0f, lj = 0.0f, loc = 0.0f, be[P];
     const Scale sc = scales(d, q, S, lane, lp, lj);
     __syncwarp();

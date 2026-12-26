@@ -126,7 +126,10 @@ the CPU gives a change of variables after which NUTS needs far fewer steps; set 
 threads with \code{options(brmscuda.fit_threads = n)}. The change is exact, so the
 posterior is the same. One approximation is made for \code{gp()}: products of basis
 functions with less than 0.3\% of the amplitude of the GP are left out (0.1\% for
-covariance functions other than the default, and with \code{iso = FALSE}).
+covariance functions other than the default, and with \code{iso = FALSE}, or 0.3\% where
+more would not fit). How large \code{k} can be depends on \code{c}: for a Matern 5/2 kernel with
+one length-scale on an NVIDIA GPU up to 40, 48, 57 and 64 for \code{c} = 1.25, 1.5, 2 and 3.
+Larger ones use the general engine, which is slower.
 \code{engine = "general"} uses the engine that fits all other models.
 }
 

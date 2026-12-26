@@ -39,6 +39,8 @@ template <class C_> struct GpModel {
   static constexpr int AUX_C1 = 4 + (L + 3) / 4 * 4, AUX_MAP = AUX_C1 + R * LD, AUX = AUX_MAP + 2 * MAP_SEG * 4;
   static constexpr int THEAD = (2 * KB + 3) / 4 * 4, NODE = 4 * RR + 4 * L + (2 * L + 3) / 4 * 4, ONODE = 4 * R * KB;
   static constexpr int TAB_O = THEAD + NODES * NODE, TAB = TAB_O + NODES * ONODE;
+  static constexpr bool CALL = false;   // see gradient_call()
+  static constexpr int WORK = 0;   // bytes of shared memory output() needs besides Shared
   static constexpr int NATURAL = C::D, W1 = KB, W2 = KB, LDW = (KB + 3) / 4 * 4;
   static constexpr float LOG_C0 = 0.918938533f;   // log sqrt(2 pi)
 
@@ -230,7 +232,7 @@ template <class C_> struct GpModel {
   // eps, and the weights of the sines, w[0] = intercept.
   // For blocks of one warp: the work arrays exist once per block.
   static MAP_FI void output(const Data& d, const float* q, Shared& S, int lane, uint64_t seed, uint32_t it,
-                            float* o, float* w) {
+                            float* o, float* w, double*) {
     __shared__ float O1[R * KB], O2[R * KB], z[KB * KB], H[R * KB], B[RR];
     float lp = 0.0f, lj = 0.0f;
     scales(d, q, S, lane, lp, lj);

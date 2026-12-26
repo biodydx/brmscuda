@@ -34,6 +34,7 @@ template <class M>
 __global__ void __launch_bounds__(WARP) expand_kernel(Kept k, const int* ds, const int* use, int S, int per, float* o, float* w) {
   __shared__ float hq[Strides<M>::Q];
   __shared__ typename M::Shared sh;
+  extern __shared__ double work[];
   const int lane = threadIdx.x, parts = (S + per - 1) / per, i = blockIdx.x / parts, b = ds[i];
   const int s0 = blockIdx.x % parts * per, s1 = s0 + per < S ? s0 + per : S;
   const typename M::Data d{0, nullptr, k.aux + (size_t)b * M::AUX, k.tab + (size_t)b * M::TAB};
@@ -45,9 +46,14 @@ __global__ void __launch_bounds__(WARP) expand_kernel(Kept k, const int* ds, con
     for (int e = lane; e < M::D; e += WARP) hq[e] = q[e];
     __syncwarp();
     M::output(d, hq, sh, lane, chain_seed(k.seed[b], chain), k.warmup + n * k.thin + 1,
-              o ? o + at * Strides<M>::O : nullptr, w ? w + at * Strides<M>::W : nullptr);
+              o ? o + at * Strides<M>::O : nullptr, w ? w + at * Strides<M>::W : nullptr, work);
     __syncwarp();
   }
+}
+
+template <class M> static void launch_expand(int blocks, Kept k, const int* ds, const int* use, int S, int per, float* o, float* w) {
+  if (M::WORK) MAP_CK(cudaFuncSetAttribute(expand_kernel<M>, cudaFuncAttributeMaxDynamicSharedMemorySize, M::WORK));
+  expand_kernel<M><<<blocks, WARP, M::WORK>>>(k, ds, use, S, per, o, w);
 }
 
 // Split R-hat of every natural parameter; NaN if a draw is not finite.

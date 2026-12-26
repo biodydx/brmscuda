@@ -209,22 +209,31 @@ template <class C> struct Kind<HsgpModel<C>> {
   using Mod = HsgpModel<C>;
   static constexpr int COLS = 2 * Mod::KB;
   static void prepare(const Dataset& d, float* F, float* aux, float* tab, Prepared& out) {
-    constexpr int K = Mod::KB, R = Mod::R, P = Mod::P, LS = Mod::LS, NC = Mod::NC, E = P * (P + 1) / 2;
+    constexpr int K = Mod::KB, R = Mod::R, P = Mod::P, LS = Mod::LS, NC = Mod::NC, PB = Mod::PB, EB = PB * (PB + 1) / 2, E = Mod::BL * EB;
     vector<double> U((size_t)d.n * K), V((size_t)d.n * K);
     for (int n = 0; n < d.n; ++n) for (int k = 0; k < K; ++k) { U[(size_t)n * K + k] = d.X.col[k][n]; V[(size_t)n * K + k] = d.X.col[K + k][n]; }
-    vector<int> at(E + 2 * P);
+    vector<int> at(E + 2 * P), again;
+    if (Mod::BL == 4) {   // both copies of L
+      again.resize(E);
+      for (int t = 0; t < Mod::PAIRS; ++t) for (int s = 0; s < Mod::SLOTS; ++s) for (int c = 0; c < 2; ++c) {
+        const typename Mod::Pair o(t, c);
+        const int own = s < o.n ? o.one : o.two, other = o.other(s, c), i = c ? other : own, j = c ? own : other;
+        (c ? again : at)[o.first / PB * EB + i * (i + 1) / 2 + j] = NC * Mod::slot(t, s, c);
+      }
+    }
     for (int i = 0; i < P; ++i) {
-      for (int j = 0; j <= i; ++j) at[i * (i + 1) / 2 + j] = NC * Mod::at(i, j);
+      if (Mod::BL == 1) for (int j = 0; j <= i; ++j) at[i * (i + 1) / 2 + j] = NC * Mod::at(i, j);
       for (int m = 0; m < 2; ++m) at[E + 2 * i + m] = Mod::NODE_X + NC * (2 * i + m);
     }
-    HsgpProblem p{d.n, K, R, P, LS, d.y, U.data(), V.data(), d.aux, d.aux + K, 0, 0, C::NU2, C::LOG_C0,
+    HsgpProblem p{d.n, K, R, P, Mod::BL, LS, d.y, U.data(), V.data(), d.aux, d.aux + K, 0, 0, C::NU2, C::LOG_C0,
                   [](double t) { double g; return C::prior_sd(std::exp(t), g) + t; },
                   [](int h, double t) { double g; return C::prior_ls(h, std::exp(t), g) + t; },
-                  {C::LO1, C::LO2}, {C::HI1, C::HI2}, {C::NODES1, C::NODES2}, tab + Mod::THEAD, (size_t)Mod::NODE, at.data()};
+                  {C::LO1, C::LO2}, {C::HI1, C::HI2}, {C::NODES1, C::NODES2}, tab + Mod::THEAD, (size_t)Mod::NODE, at.data(), again.empty() ? nullptr : again.data()};
     C::prior_scale(0, p.pm, p.ps);
     std::fill(tab, tab + Mod::TAB, 0.0f);
     HsgpMap m;
     fit_hsgp(p, m);
+    if (m.left > 0.01) throw std::runtime_error("the covariates are too skewed for the reduced GP basis");
     if (!m.ok) throw std::runtime_error("the reduced GP basis could not be computed");
     aux[0] = (float)m.m0; aux[1] = (float)m.A;
     for (int h = 0; h < LS; ++h) { aux[2 + 2 * h] = (float)p.lo[h]; aux[3 + 2 * h] = (float)((p.nodes[h] - 1) / (p.hi[h] - p.lo[h])); }
@@ -317,7 +326,7 @@ static void part_rhat(const Fit& f, const Part& p, double* out) {
     for (int i = 0; i < n; ++i) ds[i] = b0 + i;
     Buffer<int> dds(p.dev, ds);
     Buffer<float> o(p.dev, (size_t)n * f.S() * Strides<M>::O), r(p.dev, (size_t)n * D);
-    expand_kernel<M><<<n * parts, WARP>>>(f.kept(p), dds.get(), nullptr, f.S(), EXPAND_PER, o.get(), nullptr);
+    launch_expand<M>(n * parts, f.kept(p), dds.get(), nullptr, f.S(), EXPAND_PER, o.get(), nullptr);
     rhat_kernel<M><<<n * ((D + 127) / 128), 128>>>(o.get(), f.chains, f.draws, r.get());
     MAP_CK(cudaGetLastError());
     vector<float> h((size_t)n * D);
@@ -512,7 +521,7 @@ static void natural_draws(const Fit& f, const vector<int>& ds, const vector<int>
       const int n = (int)std::min(chunk, in.size() - a);
       Buffer<int> dds(p.dev, &in[a], n);
       Buffer<float> o(p.dev, (size_t)n * S * SO);
-      expand_kernel<M><<<n * parts, WARP>>>(f.kept(p), dds.get(), use.empty() ? nullptr : duse.get(), S, EXPAND_PER, o.get(), nullptr);
+      launch_expand<M>(n * parts, f.kept(p), dds.get(), use.empty() ? nullptr : duse.get(), S, EXPAND_PER, o.get(), nullptr);
       MAP_CK(cudaGetLastError());
       vector<float> h((size_t)n * S * SO);
       o.read(h.data(), h.size());
@@ -615,7 +624,7 @@ static void for_weights(const Fit& f, const vector<Request>& req, int kind, cons
         if (!err.empty()) throw std::runtime_error(err);
         Buffer<int> dds(p.dev, ds), duse(p.dev, use);
         Buffer<float> W(p.dev, (size_t)n * S * Strides<M>::W), dZ(p.dev, Z);
-        expand_kernel<M><<<n * parts, WARP>>>(f.kept(p), dds.get(), use.empty() ? nullptr : duse.get(), S, EXPAND_PER, nullptr, W.get());
+        launch_expand<M>(n * parts, f.kept(p), dds.get(), use.empty() ? nullptr : duse.get(), S, EXPAND_PER, nullptr, W.get());
         MAP_CK(cudaGetLastError());
         run(p.dev, rs, S, W.get(), dZ.get(), at);
       }
@@ -886,6 +895,7 @@ __global__ void __launch_bounds__(WARP) density_kernel(int n, const float* F, co
                                                      float* lp, float* lj, float* g, float* o, float* w) {
   __shared__ float hq[Strides<Mod>::Q];
   __shared__ typename Mod::Shared sh;
+  extern __shared__ double work[];
   constexpr int K = (Mod::D + WARP - 1) / WARP;
   const int lane = threadIdx.x, i = blockIdx.x;
   float hg[K], l2 = 0.0f;
@@ -897,7 +907,7 @@ __global__ void __launch_bounds__(WARP) density_kernel(int n, const float* F, co
   __syncwarp();
   for (int e = lane; e < Mod::D; e += WARP) g[(size_t)i * Mod::D + e] = hg[e / WARP];
   if (lane == 0) { lp[i] = l; lj[i] = l2; }
-  Mod::output(d, hq, sh, lane, seed, 1, o + (size_t)i * Strides<Mod>::O, w + (size_t)i * Strides<Mod>::W);
+  Mod::output(d, hq, sh, lane, seed, 1, o + (size_t)i * Strides<Mod>::O, w + (size_t)i * Strides<Mod>::W, work);
 }
 // identity: 1 = without the fit. q: D x points.
 BRMSCUDA_EXPORT SEXP brmscuda_map_density(SEXP dev, SEXP identity, SEXP y, SEXP X1, SEXP X2, SEXP aux, SEXP q, SEXP lp, SEXP lj, SEXP grad,
@@ -918,7 +928,8 @@ BRMSCUDA_EXPORT SEXP brmscuda_map_density(SEXP dev, SEXP identity, SEXP y, SEXP 
     Kind<M>::prepare(data[0], F.data(), a.data(), t.data(), pr);
     if (!pr.ok && !R.INTEGER(identity)[0]) throw std::runtime_error("no fit");
     Buffer<float> dF(dv, F), dA(dv, a), dT(dv, t), dq(dv, qf), r(dv, (size_t)n * (2 + M::D)), o(dv, (size_t)n * Strides<M>::O), w(dv, (size_t)n * Strides<M>::W);
-    density_kernel<M><<<n, WARP>>>(N, dF.get(), dA.get(), dT.get(), dq.get(), 1, r.get(), r.get() + n, r.get() + 2 * n, o.get(), w.get());
+    if (M::WORK) MAP_CK(cudaFuncSetAttribute(density_kernel<M>, cudaFuncAttributeMaxDynamicSharedMemorySize, M::WORK));
+    density_kernel<M><<<n, WARP, M::WORK>>>(N, dF.get(), dA.get(), dT.get(), dq.get(), 1, r.get(), r.get() + n, r.get() + 2 * n, o.get(), w.get());
     MAP_CK(cudaGetLastError());
     vector<float> h((size_t)n * (2 + M::D)), ho((size_t)n * Strides<M>::O);
     r.read(h.data(), h.size());

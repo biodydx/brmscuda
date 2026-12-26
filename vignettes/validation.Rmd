@@ -50,11 +50,14 @@ The first four rows were run just before the Matern and `iso = FALSE` kernels we
 | The same two against the general engine | MI50 | merged | sd of z 1.05 and 1.06, predictions within 0.0012 |
 | Matern 3/2, Matern 5/2, exponential and squared exponential, three of them with `c = 1.5`, two with `iso = FALSE`, against the general engine | RTX 3060 | merged | z rms 0.96 to 1.06 (441 to 1,212 parameters); largest difference 0.026 sd; predictions within 0.011 |
 | Five `gp(x, y)` models, draws on the RTX 5060 Ti and the RTX 3060 | both | merged | identical |
+| Matern 5/2, `k = 33`, `c = 1.5` (four blocks of products): calibration, 600 datasets of 200 rows | RTX 3060 | large `k` | all p above 0.06; 90% intervals cover 88.0% to 92.8% |
+| The same model against Stan, two datasets of 500 rows, 144 predictions each | RTX 3060 | large `k` | predictions within 0.005 |
+| Log density of six other models with four blocks (`k` = 16 to 64, three kernels, two with `iso = FALSE`) against the general engine | RTX 3060 | large `k` | within 0.026, gradient within 0.0013 of finite differences |
 | Quick fit spoiled on purpose, six models | NVIDIA | fast engines | same posteriors (z rms 0.94 to 1.06), 1.2 to 3.7 times as many steps |
 | `bart_cuda()` against posteriors enumerated exactly | NVIDIA | fast engines | agree |
 | `bart_cuda()`, new against old engine, 12 settings | NVIDIA | fast engines | z rms 0.93 to 1.05 |
 
-The quick fit only chooses the coordinates in which NUTS moves. The row "Quick fit spoiled on purpose" shows that a bad one costs time and not accuracy. `gp(x, y, k = , c = )` in this engine leaves out products of basis functions below 0.3% of the amplitude (0.1% for Matern and exponential kernels and for `iso = FALSE`). All other models are exact.
+The quick fit only chooses the coordinates in which NUTS moves. The row "Quick fit spoiled on purpose" shows that a bad one costs time and not accuracy. `gp(x, y, k = , c = )` in this engine leaves out products of basis functions below 0.3% of the amplitude (0.1% for Matern and exponential kernels and for `iso = FALSE`, or 0.3% where more would not fit into the memory of a GPU block). With many products the basis is split into functions that are even and odd about the mean of each covariate. If a covariate is so skewed that more than 1% of the amplitude would be left out, the batch goes to the general engine. All other models are exact.
 
 ### The kernel of 0.1
 
